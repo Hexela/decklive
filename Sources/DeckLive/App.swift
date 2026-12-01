@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 @main
 @MainActor
-final class DeckApp: NSObject, NSApplicationDelegate {
+final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var library = ProfileLibrary.initial()
     private var activeID: UUID?
     private var editingID: UUID?
@@ -14,6 +14,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
     private var storageURL = ProfileLibrary.location
     private var window: NSWindow!
     private var menuItem: NSStatusItem!
+    private var statusMenu: NSMenu?
     private var driver: LiveSDriver!
     private var pendingDisplay: Task<Void, Never>?
     private var revision: UInt64 = 0
@@ -130,12 +131,20 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func windowWillClose(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         openEditor()
         return true
     }
 
     @objc private func openEditor() {
+        NSApp.setActivationPolicy(.regular)
+        window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
@@ -405,6 +414,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "DeckLive"
+        window.delegate = self
         window.isReleasedWhenClosed = false
         window.contentMinSize = frame.size
         window.center()
@@ -530,6 +540,8 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         let item = NSMenuItem()
         item.submenu = NSMenu(title: "DeckLive")
+        item.submenu?.addItem(withTitle: "Close Editor", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        item.submenu?.addItem(.separator())
         item.submenu?.addItem(withTitle: "Quit DeckLive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         main.addItem(item)
         let edit = NSMenuItem()
@@ -540,12 +552,18 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         main.addItem(edit)
         NSApp.mainMenu = main
         menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        menuItem.button?.image = NSImage(systemSymbolName: "square.grid.3x3.fill", accessibilityDescription: "DeckLive")
+        if let button = menuItem.button {
+            button.image = NSImage(systemSymbolName: "square.grid.3x3.fill", accessibilityDescription: "DeckLive")
+            button.toolTip = "Open DeckLive. Right-click for menu."
+            button.target = self
+            button.action = #selector(handleStatusClick(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
         updateMenu()
     }
 
     private func updateMenu() {
-        guard let menuItem else { return }
+        guard menuItem != nil else { return }
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector, id: UUID? = nil) -> NSMenuItem {
             let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
@@ -562,7 +580,18 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit DeckLive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
-        menuItem.menu = menu
+        statusMenu = menu
+    }
+
+    @objc private func handleStatusClick(_ button: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        let wantsMenu = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
+        guard wantsMenu, let statusMenu else {
+            openEditor()
+            return
+        }
+        let lowerEdge = button.isFlipped ? button.bounds.maxY : button.bounds.minY
+        statusMenu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: lowerEdge), in: button)
     }
 
     private func refreshStatus() {

@@ -20,7 +20,7 @@ On first launch, press **Home** on the deck to switch between the included **Gen
 - Select a set and click a control to edit its assignment. Each of the 15 touch keys can show a label and icon or a square analogue clock. Choose **Display → Analogue clock** and set the dial color. The clock uses local time and refreshes once per second when its set is active and the deck is connected. The Home and numbered buttons can have their own LED colors.
 - Assign actions to touch keys, physical buttons, and each dial's press, left turn, and right turn. Actions include keyboard shortcuts, launching apps, opening HTTP(S) links, and switching sets. Choose **Action → Open application** and pick an app to launch it from a control. Touch keys automatically show the selected app’s icon with an optional label. Grant DeckLive Accessibility access in System Settings to enable keyboard shortcuts.
 - Use **Activate**, the menu bar menu, or a mapped set action to switch layouts. Link a set to an app and enable **Follow active app** to switch on app activation. Apps without a linked set use the most recently selected manual set.
-- Close the editor to keep the driver running from the menu bar. Quit DeckLive to release the deck. Settings are saved in `~/Library/Application Support/DeckLive/profiles.json`.
+- Close the editor to keep the driver running in the menu bar. Click the DeckLive menu bar icon to reopen the editor. Right-click it and choose **Quit DeckLive** to release the deck. Settings are saved in `~/Library/Application Support/DeckLive/profiles.json`.
 
 The driver listens for serial reads and app-activation notifications and sends only changed tiles and lights. This build targets the Live S's USB serial transport.
 
@@ -48,7 +48,7 @@ Choose **Display → Moon phase** on a touch key to see the illuminated part of 
 
 ## Tile packs
 
-Open **Tile Packs…** in the editor or menu bar to install or uninstall a `.decklivetiles` file. Installed tiles appear under **Display** when editing a touch key. See the [developer guide](TILE_DEVELOPERS.md) and [example pack](Examples/Studio.decklivetiles).
+Open **Tile Packs…** in the editor or right-click the menu bar icon to install or uninstall a `.decklivetiles` file. Installed tiles appear under **Display** when editing a touch key. See the [developer guide](TILE_DEVELOPERS.md) and [example pack](Examples/Studio.decklivetiles).
 
 ## Date tile
 
