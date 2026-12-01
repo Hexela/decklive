@@ -89,7 +89,7 @@ enum TileRenderer {
         let blank = [UInt8](repeating: 0, count: size * size * 2)
         let label = String(style.label.prefix(40))
         let symbol = style.symbol.isEmpty ? nil : NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
-        guard liveText != nil || moon != nil || weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
+        guard style.face == .date || liveText != nil || moon != nil || weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
         guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
               let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return blank }
@@ -102,6 +102,8 @@ enum TileRenderer {
             drawMoon(moon)
         } else if let weather {
             drawWeather(weather, rainfall: style.face == .rainfall)
+        } else if style.face == .date && appIcon == nil {
+            drawDate(date)
         } else if style.face == .clock && appIcon == nil {
             drawClock(color: style.color, date: date)
         } else {
@@ -154,6 +156,32 @@ enum TileRenderer {
             result[2 * i + 1] = UInt8(pixel >> 8)
         }
         return result
+    }
+
+    private static func drawDate(_ date: Date) {
+        let face = NSBezierPath(roundedRect: NSRect(x: 1, y: 1, width: 88, height: 88), xRadius: 8, yRadius: 8)
+        NSGradient(starting: NSColor(srgbRed: 0.20, green: 0.09, blue: 0.15, alpha: 1),
+                   ending: NSColor(srgbRed: 0.49, green: 0.15, blue: 0.24, alpha: 1))?.draw(in: face, angle: 90)
+        let format = Date.FormatStyle(calendar: .autoupdatingCurrent, timeZone: .autoupdatingCurrent)
+
+        func draw(_ text: String, centerY: CGFloat, size: CGFloat, weight: NSFont.Weight, color: NSColor) {
+            let string = text as NSString
+            var fontSize = size
+            var font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+            while fontSize > 8 && string.size(withAttributes: [.font: font]).width > 82 {
+                fontSize -= 1
+                font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: weight)
+            }
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+            let measured = string.size(withAttributes: attributes)
+            string.draw(at: CGPoint(x: (90 - measured.width) / 2, y: centerY - measured.height / 2),
+                        withAttributes: attributes)
+        }
+
+        let caption = NSColor(srgbRed: 1, green: 0.88, blue: 0.91, alpha: 1)
+        draw(date.formatted(format.weekday(.wide)), centerY: 77, size: 12, weight: .semibold, color: caption)
+        draw(date.formatted(format.day()), centerY: 44, size: 48, weight: .heavy, color: .white)
+        draw(date.formatted(format.month(.wide)), centerY: 11, size: 12, weight: .semibold, color: caption)
     }
 
     private static func drawMoon(_ phase: MoonPhase) {

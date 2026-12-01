@@ -18,6 +18,8 @@ final class DeckApp: NSObject, NSApplicationDelegate {
     private var pendingDisplay: Task<Void, Never>?
     private var revision: UInt64 = 0
     private var displayTimer: Timer?
+    private var dateTimer: Timer?
+    private var datePixels: (day: Date, pixels: [UInt8])?
     private var weatherTask: Task<Void, Never>?
     private var forecast: (data: WeatherForecast, fetchedAt: Date)?
     private var nextWeatherRequest = Date.distantPast
@@ -105,6 +107,10 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
                                                           name: NSWorkspace.didActivateApplicationNotification, object: nil)
         resolveSet()
+        let center = NotificationCenter.default
+        for name in [NSLocale.currentLocaleDidChangeNotification, .NSSystemTimeZoneDidChange, .NSCalendarDayChanged] {
+            center.addObserver(self, selector: #selector(systemDateChanged), name: name, object: nil)
+        }
         editingID = activeID
         refresh()
         openEditor()
@@ -114,6 +120,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         displayTimer?.invalidate()
         displayTimer = nil
+        updateDateTimer(next: nil)
         weatherTask?.cancel()
         pendingDisplay?.cancel()
         Task {
@@ -200,6 +207,8 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         if case .rain(wet: true, timing: _, phase: _) = rain { animatedRain = true }
         else { animatedRain = false }
         let moon = visibleFaces.contains(.moon) ? MoonPhase(at: date) : nil
+        let day = visibleFaces.contains(.date) ? Calendar.autoupdatingCurrent.dateInterval(of: .day, for: date) : nil
+        updateDateTimer(next: connected ? day?.end : nil)
         let interval: TimeInterval
         if visibleFaces.contains(.clock) || animatedRain { interval = 1 }
         else if !feeds.isEmpty { interval = 5 }
@@ -239,6 +248,12 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                 if let cached = clockPixels[style.color] { return cached }
                 let pixels = TileRenderer.render(style, at: date)
                 clockPixels[style.color] = pixels
+                return pixels
+            }
+            if style.face == .date, bundleID == nil, let day {
+                if let cached = datePixels, cached.day == day.start { return cached.pixels }
+                let pixels = TileRenderer.render(style, at: date)
+                datePixels = (day.start, pixels)
                 return pixels
             }
             if style.face == .moon, bundleID == nil, let moon {
@@ -286,6 +301,28 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         displayTimer = timer
     }
 
+    private func updateDateTimer(next: Date?) {
+        if dateTimer?.fireDate == next { return }
+        dateTimer?.invalidate()
+        dateTimer = nil
+        guard let next else { return }
+        let timer = Timer(fireAt: next, interval: 0, target: self, selector: #selector(dateSettingsChanged),
+                          userInfo: nil, repeats: false)
+        timer.tolerance = 1
+        RunLoop.main.add(timer, forMode: .common)
+        dateTimer = timer
+    }
+
+    @objc nonisolated private func systemDateChanged() {
+        DispatchQueue.main.async { [weak self] in self?.dateSettingsChanged() }
+    }
+
+    @objc private func dateSettingsChanged() {
+        datePixels = nil
+        updateDateTimer(next: nil)
+        if connected { updateDisplay(advanceRevision: false) }
+    }
+
     @objc private func tickDisplay() { updateDisplay(advanceRevision: false) }
 
     private func updateWeather(needed: Bool, at date: Date) {
@@ -316,6 +353,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
             if isConnected { updateDisplay(advanceRevision: false) }
             else {
                 updateDisplayTimer(interval: 0)
+                updateDateTimer(next: nil)
                 updateLiveValues(for: [], at: .now)
                 updateWeather(needed: false, at: .now)
             }

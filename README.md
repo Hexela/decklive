@@ -49,3 +49,7 @@ Choose **Display → Moon phase** on a touch key to see the illuminated part of 
 ## Tile packs
 
 Open **Tile Packs…** in the editor or menu bar to install or uninstall a `.decklivetiles` file. Installed tiles appear under **Display** when editing a touch key. See the [developer guide](TILE_DEVELOPERS.md) and [example pack](Examples/Studio.decklivetiles).
+
+## Date tile
+
+Choose **Display → Date** on a touch key to show the weekday, day of the month and month name. The tile uses your Mac’s language and local time zone, and changes at midnight.
