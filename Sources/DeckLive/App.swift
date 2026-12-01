@@ -18,14 +18,18 @@ final class DeckApp: NSObject, NSApplicationDelegate {
     private var revision: UInt64 = 0
     private var clockTimer: Timer?
     private var connected = false
-    private var tileCache: [TileStyle: [UInt8]] = [:]
+    private struct TileCacheKey: Hashable {
+        let style: TileStyle
+        let bundleID: String?
+    }
+
+    private var tileCache: [TileCacheKey: [UInt8]] = [:]
     private var connection = "Looking for Live S…"
     private var notice = ""
     private let setPicker = NSPopUpButton()
     private let status = NSTextField(labelWithString: "")
     private let activeLabel = NSTextField(labelWithString: "")
     private let editPanel = NSStackView()
-    private let layout = NSStackView()
     private let follow = NSButton(checkboxWithTitle: "Follow active app", target: nil, action: nil)
     private var controls: [NSButton: Control] = [:]
     private var nameField: NSTextField?
@@ -153,24 +157,30 @@ final class DeckApp: NSObject, NSApplicationDelegate {
 
     private func updateDisplay(advanceRevision: Bool = true) {
         guard let set = library.sets.first(where: { $0.id == activeID }) else { return }
-        let hasClock = set.tiles.values.contains { $0.face == .clock }
+        let hasClock = set.tiles.contains { key, style in
+            style.face == .clock && set.actions[key]?.launchBundleID == nil
+        }
         if advanceRevision { revision &+= 1 }
         updateClockTimer(needed: connected && hasClock)
         let version = revision
         let date = Date.now
         var clockPixels: [Int: [UInt8]] = [:]
         let tiles = (0..<15).map { index in
-            let style = set.tiles[Control.tile(index).key] ?? TileStyle()
-            if style.face == .clock {
+            let key = Control.tile(index).key
+            let style = set.tiles[key] ?? TileStyle()
+            let bundleID = set.actions[key]?.launchBundleID
+            if style.face == .clock && bundleID == nil {
                 if let cached = clockPixels[style.color] { return cached }
                 let pixels = TileRenderer.render(style, at: date)
                 clockPixels[style.color] = pixels
                 return pixels
             }
-            if let cached = tileCache[style] { return cached }
+            let keyForCache = TileCacheKey(style: style, bundleID: bundleID)
+            if let cached = tileCache[keyForCache] { return cached }
             if tileCache.count >= 45 { tileCache.removeAll(keepingCapacity: true) }
-            let pixels = TileRenderer.render(style)
-            tileCache[style] = pixels
+            let icon = bundleID.map { applicationIcon(for: $0) }
+            let pixels = TileRenderer.render(style, appIcon: icon)
+            tileCache[keyForCache] = pixels
             return pixels
         }
         let lights = (0..<4).map { index in
@@ -250,7 +260,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
     }
 
     private func makeWindow() {
-        let frame = NSRect(x: 0, y: 0, width: 830, height: 530)
+        let frame = NSRect(x: 0, y: 0, width: 980, height: 530)
         window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "DeckLive"
@@ -282,27 +292,74 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         activeLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         root.addArrangedSubview(activeLabel)
 
-        layout.orientation = .vertical
-        layout.alignment = .leading
-        layout.spacing = 6
-        for y in 0..<3 {
-            layout.addArrangedSubview(row((0..<5).map { controlButton(.tile(y * 5 + $0), width: 82, height: 62) }))
-        }
-        layout.addArrangedSubview(row((0..<4).map { controlButton(.button($0), width: 104, height: 30) }))
-        for i in 0..<2 {
-            layout.addArrangedSubview(row([controlButton(.dialPress(i), width: 142, height: 28),
-                                           controlButton(.dialLeft(i), width: 142, height: 28),
-                                           controlButton(.dialRight(i), width: 142, height: 28)]))
-        }
         editPanel.orientation = .vertical
         editPanel.alignment = .leading
         editPanel.spacing = 8
-        root.addArrangedSubview(row([layout, editPanel], spacing: 22, alignment: .top))
+        root.addArrangedSubview(row([makeControlLayout(), editPanel], spacing: 24, alignment: .top))
         status.textColor = .secondaryLabelColor
         status.lineBreakMode = .byWordWrapping
         status.maximumNumberOfLines = 3
         root.addArrangedSubview(status)
         status.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor).isActive = true
+    }
+
+    private func makeControlLayout() -> NSView {
+        let tileSize: CGFloat = 72
+        let sideWidth: CGFloat = 106
+        let layout = NSStackView()
+        layout.orientation = .vertical
+        layout.alignment = .leading
+        layout.spacing = 6
+        layout.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        layout.wantsLayer = true
+        layout.layer?.cornerRadius = 15
+        layout.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.06).cgColor
+        layout.layer?.borderWidth = 1
+        layout.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        for index in 0..<3 {
+            let left: NSStackView
+            if index < 2 {
+                let turnLeft = controlButton(.dialLeft(index), width: 25, height: 25)
+                turnLeft.title = ""
+                turnLeft.image = NSImage(systemSymbolName: "arrow.counterclockwise", accessibilityDescription: nil)
+                let press = controlButton(.dialPress(index), width: 44, height: 44)
+                press.bezelStyle = .circular
+                press.title = ""
+                press.image = NSImage(systemSymbolName: "dial.medium", accessibilityDescription: nil)
+                let turnRight = controlButton(.dialRight(index), width: 25, height: 25)
+                turnRight.title = ""
+                turnRight.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+                left = row([turnLeft, press, turnRight], spacing: 3)
+            } else {
+                let home = hardwareButton(0)
+                left = row([home])
+            }
+
+            let leftSlot = NSView()
+            left.translatesAutoresizingMaskIntoConstraints = false
+            left.translatesAutoresizingMaskIntoConstraints = false
+            leftSlot.addSubview(left)
+            NSLayoutConstraint.activate([
+                leftSlot.widthAnchor.constraint(equalToConstant: sideWidth),
+                leftSlot.heightAnchor.constraint(equalToConstant: tileSize),
+                left.centerXAnchor.constraint(equalTo: leftSlot.centerXAnchor),
+                left.centerYAnchor.constraint(equalTo: leftSlot.centerYAnchor)
+            ])
+
+            let keys = row((0..<5).map { controlButton(.tile(index * 5 + $0), width: tileSize, height: tileSize) })
+            let right = hardwareButton(index + 1)
+            layout.addArrangedSubview(row([leftSlot, keys, right], spacing: 12))
+        }
+        return layout
+    }
+
+    private func hardwareButton(_ index: Int) -> NSButton {
+        let button = controlButton(.button(index), width: 42, height: 42)
+        button.bezelStyle = .circular
+        button.title = index == 0 ? "" : String(index)
+        if index == 0 { button.image = NSImage(systemSymbolName: "house", accessibilityDescription: nil) }
+        return button
     }
 
     private func row(_ views: [NSView], spacing: CGFloat = 6, alignment: NSLayoutConstraint.Attribute = .centerY) -> NSStackView {
@@ -323,6 +380,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         button.widthAnchor.constraint(equalToConstant: width).isActive = true
         button.heightAnchor.constraint(equalToConstant: height).isActive = true
         button.setAccessibilityLabel(control.title)
+        button.toolTip = control.title
         controls[button] = control
         return button
     }
@@ -386,13 +444,42 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         updateMenu()
     }
 
+    private func applicationIcon(for bundleID: String) -> NSImage {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+        return NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
+    }
+
+    private func applicationName(for bundleID: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID }
+        return FileManager.default.displayName(atPath: url.path)
+    }
+
     private func refreshControls() {
         let set = library.sets[editingIndex]
         for (button, control) in controls {
             button.state = selected == control ? .on : .off
             button.contentTintColor = selected == control ? .controlAccentColor : nil
-            if case .tile = control {
+            if case .button = control, selected != control, let color = set.lights[control.key] {
+                button.contentTintColor = DeckColor.color(color)
+            }
+            if case .tile(let index) = control {
                 let style = set.tiles[control.key] ?? TileStyle()
+                if let bundleID = set.actions[control.key]?.launchBundleID {
+                    let icon = applicationIcon(for: bundleID)
+                    let preview = icon.copy() as? NSImage ?? icon
+                    let label = style.label
+                    let side: CGFloat = label.isEmpty ? 42 : 30
+                    preview.size = NSSize(width: side, height: side)
+                    button.title = String(label.prefix(16))
+                    button.image = preview
+                    button.imagePosition = label.isEmpty ? .imageOnly : .imageAbove
+                    button.toolTip = applicationName(for: bundleID)
+                    button.bezelColor = DeckColor.color(style.color)
+                    continue
+                }
+                button.toolTip = control.title
                 if style.face == .clock {
                     button.title = "Clock"
                     button.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
@@ -400,7 +487,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                     button.bezelColor = DeckColor.color(style.color)
                     continue
                 }
-                button.title = style.label.isEmpty ? (style.symbol.isEmpty ? control.title : "") : String(style.label.prefix(16))
+                button.title = style.label.isEmpty ? (style.symbol.isEmpty ? String(index + 1) : "") : String(style.label.prefix(16))
                 button.image = style.symbol.isEmpty ? nil : NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
                 button.imagePosition = .imageAbove
                 button.bezelColor = style.label.isEmpty && style.symbol.isEmpty ? nil : DeckColor.color(style.color)
@@ -445,10 +532,10 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         let name = field(set.name, action: #selector(renameSet(_:)))
         nameField = name
         editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Name"), name]))
-        editPanel.addArrangedSubview(row([button(app.isEmpty ? "Link application…" : "Change application…", #selector(linkApp)),
-                                         button("Clear", #selector(clearLink))]))
+        editPanel.addArrangedSubview(row([button(app.isEmpty ? "Link set to app…" : "Change set’s linked app…", #selector(linkApp)),
+                                         button("Clear link", #selector(clearLink))]))
         if !app.isEmpty {
-            let appLabel = NSTextField(labelWithString: app)
+            let appLabel = NSTextField(labelWithString: "Auto-activate set in \(applicationName(for: app))")
             appLabel.lineBreakMode = .byTruncatingMiddle
             appLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
             editPanel.addArrangedSubview(appLabel)
@@ -457,27 +544,36 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         let heading = NSTextField(labelWithString: selected.title)
         heading.font = .systemFont(ofSize: 15, weight: .semibold)
         editPanel.addArrangedSubview(heading)
+        let action = set.actions[selected.key] ?? DeckAction()
         if case .tile = selected {
             let style = set.tiles[selected.key] ?? TileStyle()
-            let face = picker(["Label and icon", "Analogue clock"], style.face == .clock ? 1 : 0,
-                              action: #selector(changeTileFace(_:)))
-            tileFace = face
-            editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Display"), face]))
             let colors = picker(DeckColor.names, style.color, action: #selector(changeTileColor(_:)))
             tileColor = colors
-            if style.face == .clock {
-                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Dial color"), colors]))
-            } else {
-                let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Display label")
+            if action.launchBundleID != nil {
+                editPanel.addArrangedSubview(NSTextField(labelWithString: "Display: Application icon"))
+                let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Optional label")
                 labelField = label
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
-                let symbols = picker(["No icon"] + Array(Self.symbols.dropFirst()), Self.symbols.firstIndex(of: style.symbol) ?? 0,
-                                     action: #selector(changeTileSymbol(_:)))
-                symbolPicker = symbols
-                for (index, symbol) in Self.symbols.enumerated() where !symbol.isEmpty {
-                    symbols.item(at: index)?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: symbol)
+                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Background"), colors]))
+            } else {
+                let face = picker(["Label and icon", "Analogue clock"], style.face == .clock ? 1 : 0,
+                                  action: #selector(changeTileFace(_:)))
+                tileFace = face
+                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Display"), face]))
+                if style.face == .clock {
+                    editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Dial color"), colors]))
+                } else {
+                    let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Display label")
+                    labelField = label
+                    editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
+                    let symbols = picker(["No icon"] + Array(Self.symbols.dropFirst()), Self.symbols.firstIndex(of: style.symbol) ?? 0,
+                                         action: #selector(changeTileSymbol(_:)))
+                    symbolPicker = symbols
+                    for (index, symbol) in Self.symbols.enumerated() where !symbol.isEmpty {
+                        symbols.item(at: index)?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: symbol)
+                    }
+                    editPanel.addArrangedSubview(row([symbols, colors]))
                 }
-                editPanel.addArrangedSubview(row([symbols, colors]))
             }
         }
         if case .button = selected {
@@ -487,7 +583,6 @@ final class DeckApp: NSObject, NSApplicationDelegate {
             editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Light"), light]))
         }
 
-        let action = set.actions[selected.key] ?? DeckAction()
         let kind = picker(ActionKind.names, action.kind.rawValue, action: #selector(changeKind(_:)))
         kindPicker = kind
         editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Action"), kind]))
@@ -497,10 +592,10 @@ final class DeckApp: NSObject, NSApplicationDelegate {
             capture.didRecord = { [weak self] shortcut in self?.changeShortcut(shortcut) }
             editPanel.addArrangedSubview(row([capture, button("Allow shortcuts…", #selector(requestAccessibility))]))
         case .openApp:
-            let label = NSTextField(labelWithString: action.value.isEmpty ? "Choose an application" : action.value)
+            let label = NSTextField(labelWithString: action.launchBundleID.map { applicationName(for: $0) } ?? "Choose an application")
             label.lineBreakMode = .byTruncatingMiddle
             label.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
-            editPanel.addArrangedSubview(row([button("Choose…", #selector(chooseActionApp)), label]))
+            editPanel.addArrangedSubview(row([button("Choose app to launch…", #selector(chooseActionApp)), label]))
         case .openURL:
             let url = field(action.value, action: #selector(changeURL(_:)), placeholder: "https://example.com")
             valueField = url

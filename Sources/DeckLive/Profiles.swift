@@ -40,6 +40,8 @@ struct DeckAction: Codable {
     var kind: ActionKind = .none
     var shortcut: Shortcut?
     var value = ""
+
+    var launchBundleID: String? { kind == .openApp && !value.isEmpty ? value : nil }
 }
 
 struct DeckSet: Codable {
@@ -79,12 +81,12 @@ struct ProfileLibrary: Codable {
 
 @MainActor
 enum TileRenderer {
-    static func render(_ style: TileStyle, at date: Date = .now) -> [UInt8] {
+    static func render(_ style: TileStyle, appIcon: NSImage? = nil, at date: Date = .now) -> [UInt8] {
         let size = 90
         let blank = [UInt8](repeating: 0, count: size * size * 2)
         let label = String(style.label.prefix(40))
         let symbol = style.symbol.isEmpty ? nil : NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
-        guard style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
+        guard appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
         guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
               let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return blank }
@@ -93,13 +95,17 @@ enum TileRenderer {
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSColor.black.setFill()
         NSRect(x: 0, y: 0, width: size, height: size).fill()
-        if style.face == .clock {
+        if style.face == .clock && appIcon == nil {
             drawClock(color: style.color, date: date)
         } else {
             DeckColor.color(style.color).setFill()
             NSBezierPath(roundedRect: NSRect(x: 2, y: 2, width: 86, height: 86), xRadius: 12, yRadius: 12).fill()
 
-            if let symbol {
+            if let appIcon {
+                let side: CGFloat = label.isEmpty ? 76 : 62
+                let rect = NSRect(x: (90 - side) / 2, y: label.isEmpty ? 7 : 23, width: side, height: side)
+                appIcon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+            } else if let symbol {
                 let configured = symbol.withSymbolConfiguration(.init(pointSize: 30, weight: .medium).applying(.init(paletteColors: [.white]))) ?? symbol
                 let dimensions = configured.size
                 let scale = min(1, 48 / max(dimensions.width, dimensions.height))
@@ -111,8 +117,9 @@ enum TileRenderer {
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.alignment = .center
                 paragraph.lineBreakMode = .byTruncatingTail
-                let font = NSFont.systemFont(ofSize: symbol == nil ? 16 : 13, weight: .semibold)
-                (label as NSString).draw(in: NSRect(x: 5, y: symbol == nil ? 32 : 10, width: 80, height: 22),
+                let hasIcon = appIcon != nil || symbol != nil
+                let font = NSFont.systemFont(ofSize: hasIcon ? 13 : 16, weight: .semibold)
+                (label as NSString).draw(in: NSRect(x: 5, y: appIcon != nil ? 4 : (hasIcon ? 10 : 32), width: 80, height: 22),
                                          withAttributes: [.font: font, .foregroundColor: NSColor.white, .paragraphStyle: paragraph])
             }
         }

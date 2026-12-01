@@ -18,7 +18,7 @@ On first launch, press **Home** on the deck to switch between the included **Gen
 ## Configure the deck
 
 - Select a set and click a control to edit its assignment. Each of the 15 touch keys can show a label and icon or a square analogue clock. Choose **Display → Analogue clock** and set the dial color. The clock uses local time and refreshes once per second when its set is active and the deck is connected. The Home and numbered buttons can have their own LED colors.
-- Assign actions to touch keys, physical buttons, and each dial's press, left turn, and right turn. Actions include keyboard shortcuts, launching apps, opening HTTP(S) links, and switching sets. Grant DeckLive Accessibility access in System Settings to enable keyboard shortcuts.
+- Assign actions to touch keys, physical buttons, and each dial's press, left turn, and right turn. Actions include keyboard shortcuts, launching apps, opening HTTP(S) links, and switching sets. Choose **Action → Open application** and pick an app to launch it from a control. Touch keys automatically show the selected app’s icon with an optional label. Grant DeckLive Accessibility access in System Settings to enable keyboard shortcuts.
 - Use **Activate**, the menu bar menu, or a mapped set action to switch layouts. Link a set to an app and enable **Follow active app** to switch on app activation. Apps without a linked set use the most recently selected manual set.
 - Close the editor to keep the driver running from the menu bar. Quit DeckLive to release the deck. Settings are saved in `~/Library/Application Support/DeckLive/profiles.json`.
 
