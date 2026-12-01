@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import UniformTypeIdentifiers
 
 @main
 @MainActor
@@ -21,7 +22,13 @@ final class DeckApp: NSObject, NSApplicationDelegate {
     private var forecast: (data: WeatherForecast, fetchedAt: Date)?
     private var nextWeatherRequest = Date.distantPast
     private var moonPixels: (phase: MoonPhase, pixels: [UInt8])?
-    private var weatherPixels: [TileFace: (face: WeatherTile, pixels: [UInt8])] = [:]
+    private var weatherPixels: [TileKind: (face: WeatherTile, pixels: [UInt8])] = [:]
+    private var builtInPack: TilePack?
+    private var tileCatalog: [String: PackTile] = [:]
+    private var liveValues: [String: String] = [:]
+    private var liveReferences: Set<String> = []
+    private var nextLiveRead = Date.distantPast
+    private var livePixels: [String: (value: String, pixels: [UInt8])] = [:]
     private var connected = false
     private struct TileCacheKey: Hashable {
         let style: TileStyle
@@ -77,6 +84,16 @@ final class DeckApp: NSObject, NSApplicationDelegate {
             loadFailed = true
             notice = "The profile file could not be read. Changes are temporary."
         }
+
+        do {
+            let manifest = Bundle.main.url(forResource: "DeckLive", withExtension: TilePack.fileExtension)
+                ?? Bundle.module.url(forResource: "DeckLive", withExtension: TilePack.fileExtension)
+            guard let manifest else { throw CocoaError(.fileNoSuchFile) }
+            builtInPack = try TilePack.read(from: manifest, bundled: true)
+        } catch {
+            notice = "Could not load the built-in tile pack: \(error.localizedDescription)"
+        }
+        rebuildTileCatalog()
 
         driver = LiveSDriver(testPort: testPort) { [weak self] event in
             DispatchQueue.main.async { self?.receive(event) }
@@ -146,8 +163,9 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         setActive(id)
     }
 
-    private func save() {
-        guard !loadFailed else { return }
+    @discardableResult
+    private func save() -> Bool {
+        guard !loadFailed else { return false }
         do {
             let url = storageURL
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -156,17 +174,23 @@ final class DeckApp: NSObject, NSApplicationDelegate {
             try encoder.encode(library).write(to: url, options: .atomic)
             if notice.hasPrefix("Could not save") { notice = "" }
         } catch {
-            notice = "Could not save sets: \(error.localizedDescription)"
+            notice = "Could not save settings: \(error.localizedDescription)"
+            refreshStatus()
+            return false
         }
         refreshStatus()
+        return true
     }
 
     private func updateDisplay(advanceRevision: Bool = true) {
         guard let set = library.sets.first(where: { $0.id == activeID }) else { return }
-        let visibleFaces = Set(set.tiles.compactMap { key, style in
-            set.actions[key]?.launchBundleID == nil ? style.face : nil
-        })
+        let references = set.tiles.compactMap { key, style in
+            set.actions[key]?.launchBundleID == nil ? style.tileReference : nil
+        }
+        let visibleFaces = Set(references.compactMap { tileCatalog[$0]?.kind })
         let date = Date.now
+        let feeds = Set(references.filter { tileCatalog[$0]?.kind == .liveText })
+        updateLiveValues(for: connected ? feeds : [], at: date)
         let needsWeather = visibleFaces.contains(where: \.isWeather)
         updateWeather(needed: connected && needsWeather, at: date)
         let freshForecast = forecast.flatMap { date.timeIntervalSince($0.fetchedAt) < 1800 ? $0.data : nil }
@@ -178,6 +202,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         let moon = visibleFaces.contains(.moon) ? MoonPhase(at: date) : nil
         let interval: TimeInterval
         if visibleFaces.contains(.clock) || animatedRain { interval = 1 }
+        else if !feeds.isEmpty { interval = 5 }
         else if needsWeather && library.weatherLocation != nil { interval = 30 }
         else { interval = moon == nil ? 0 : 900 }
         updateDisplayTimer(interval: connected ? interval : 0)
@@ -186,8 +211,30 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         var clockPixels: [Int: [UInt8]] = [:]
         let tiles = (0..<15).map { index in
             let key = Control.tile(index).key
-            let style = set.tiles[key] ?? TileStyle()
+            var style = set.tiles[key] ?? TileStyle()
             let bundleID = set.actions[key]?.launchBundleID
+            if bundleID == nil, let reference = style.tileReference {
+                if let definition = tileCatalog[reference] {
+                    style.face = definition.kind
+                    if definition.kind != .clock { style.color = definition.colorIndex }
+                    if definition.kind == .label || definition.kind == .liveText {
+                        style.label = definition.label ?? definition.name
+                        style.symbol = definition.symbol ?? ""
+                    }
+                    if definition.kind == .liveText {
+                        let value = liveValues[reference] ?? "Waiting…"
+                        if let cached = livePixels[reference], cached.value == value { return cached.pixels }
+                        let pixels = TileRenderer.render(style, liveText: value)
+                        livePixels[reference] = (value, pixels)
+                        return pixels
+                    }
+                } else {
+                    style.face = nil
+                    style.label = "Tile removed"
+                    style.symbol = "square.dashed"
+                    style.color = 0
+                }
+            }
             if style.face == .clock && bundleID == nil {
                 if let cached = clockPixels[style.color] { return cached }
                 let pixels = TileRenderer.render(style, at: date)
@@ -269,6 +316,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
             if isConnected { updateDisplay(advanceRevision: false) }
             else {
                 updateDisplayTimer(interval: 0)
+                updateLiveValues(for: [], at: .now)
                 updateWeather(needed: false, at: .now)
             }
             refreshStatus()
@@ -345,7 +393,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                                      button("Duplicate", #selector(duplicateSet)), button("Delete…", #selector(deleteSet)),
                                      button("Activate", #selector(useEditedSet)), follow]))
         activeLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        root.addArrangedSubview(activeLabel)
+        root.addArrangedSubview(row([activeLabel, button("Tile Packs…", #selector(manageTilePacks))], spacing: 16))
 
         editPanel.orientation = .vertical
         editPanel.alignment = .leading
@@ -468,6 +516,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
             return item
         }
         _ = add("Open Editor", #selector(openEditor))
+        _ = add("Tile Packs…", #selector(manageTilePacks))
         _ = add("Reconnect Device", #selector(reconnect))
         menu.addItem(.separator())
         for set in library.sets {
@@ -535,26 +584,12 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                     continue
                 }
                 button.toolTip = control.title
-                if style.face == .moon {
-                    button.title = "Moon phase"
-                    button.image = NSImage(systemSymbolName: "moonphase.first.quarter", accessibilityDescription: nil)
+                if let reference = style.tileReference {
+                    let definition = tileCatalog[reference]
+                    button.title = String((definition?.name ?? "Tile removed").prefix(18))
+                    button.image = NSImage(systemSymbolName: definition?.symbol ?? "square.dashed", accessibilityDescription: nil)
                     button.imagePosition = .imageAbove
-                    button.bezelColor = DeckColor.color(0)
-                    continue
-                }
-                if style.face?.isWeather == true {
-                    let rainfall = style.face == .rainfall
-                    button.title = rainfall ? "Rainfall" : "Temperature"
-                    button.image = NSImage(systemSymbolName: rainfall ? "cloud.rain" : "thermometer.medium", accessibilityDescription: nil)
-                    button.imagePosition = .imageAbove
-                    button.bezelColor = DeckColor.color(rainfall ? 1 : 3)
-                    continue
-                }
-                if style.face == .clock {
-                    button.title = "Clock"
-                    button.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
-                    button.imagePosition = .imageAbove
-                    button.bezelColor = DeckColor.color(style.color)
+                    button.bezelColor = DeckColor.color(definition?.kind == .clock ? style.color : definition?.colorIndex ?? 0)
                     continue
                 }
                 button.title = style.label.isEmpty ? (style.symbol.isEmpty ? String(index + 1) : "") : String(style.label.prefix(16))
@@ -626,15 +661,34 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Background"), colors]))
             } else {
-                let face = picker(["Label and icon", "Analogue clock", "Rainfall", "Temperature", "Moon phase"], Self.tileFaces.firstIndex(of: style.face) ?? 0,
-                                  action: #selector(changeTileFace(_:)))
+                let face = NSPopUpButton()
+                face.addItem(withTitle: "Label and icon")
+                for pack in availableTilePacks {
+                    for definition in pack.tiles {
+                        let title = pack.id == TilePack.builtInID ? definition.name : "\(definition.name) — \(pack.name)"
+                        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                        item.representedObject = pack.reference(for: definition)
+                        face.menu?.addItem(item)
+                        if pack.reference(for: definition) == style.tileReference { face.select(item) }
+                    }
+                }
+                if let reference = style.tileReference, tileCatalog[reference] == nil {
+                    let missing = NSMenuItem(title: "Tile pack unavailable", action: nil, keyEquivalent: "")
+                    missing.representedObject = reference
+                    face.menu?.addItem(missing)
+                    face.select(missing)
+                }
+                face.target = self
+                face.action = #selector(changeTileFace(_:))
+                face.widthAnchor.constraint(lessThanOrEqualToConstant: 280).isActive = true
                 tileFace = face
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Display"), face]))
-                if style.face?.isWeather == true {
+                let kind = style.tileReference.flatMap { tileCatalog[$0]?.kind }
+                if kind?.isWeather == true {
                     editPanel.addArrangedSubview(button("Weather location…", #selector(chooseWeatherLocation)))
-                } else if style.face == .clock {
+                } else if kind == .clock {
                     editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Dial color"), colors]))
-                } else if style.face != .moon {
+                } else if style.tileReference == nil {
                     let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Display label")
                     labelField = label
                     editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
@@ -774,13 +828,131 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         updateMenu()
     }
 
-    private static let tileFaces: [TileFace?] = [nil, .clock, .rainfall, .temperature, .moon]
+    private var availableTilePacks: [TilePack] {
+        (builtInPack.map { [$0] } ?? []) + (library.installedPacks ?? [])
+    }
+
+    private func rebuildTileCatalog() {
+        tileCatalog.removeAll()
+        tileCache.removeAll()
+        livePixels.removeAll()
+        if let builtInPack {
+            for tile in builtInPack.tiles { tileCatalog[builtInPack.reference(for: tile)] = tile }
+        }
+        for pack in library.installedPacks ?? [] {
+            guard (try? pack.validate()) != nil else { continue }
+            for tile in pack.tiles { tileCatalog[pack.reference(for: tile)] = tile }
+        }
+    }
+
+    private func updateLiveValues(for references: Set<String>, at date: Date) {
+        guard references != liveReferences || date >= nextLiveRead else { return }
+        liveReferences = references
+        nextLiveRead = date.addingTimeInterval(5)
+        liveValues.removeAll(keepingCapacity: true)
+        livePixels = livePixels.filter { references.contains($0.key) }
+        let folder = storageURL.deletingLastPathComponent().appending(path: "TileFeeds")
+        for reference in references {
+            if let value = TilePack.liveValue(at: folder.appending(path: reference + ".json")) {
+                liveValues[reference] = value
+            }
+        }
+    }
 
     @objc private func changeTileFace(_ sender: NSPopUpButton) {
-        let index = sender.indexOfSelectedItem
-        guard sender === tileFace, Self.tileFaces.indices.contains(index) else { return }
+        guard sender === tileFace, sender.indexOfSelectedItem >= 0 else { return }
         let key = selected.key
-        mutate { $0.tiles[key, default: TileStyle()].face = Self.tileFaces[index] }
+        let reference = sender.selectedItem?.representedObject as? String
+        mutate {
+            $0.tiles[key, default: TileStyle()].face = nil
+            $0.tiles[key, default: TileStyle()].packTile = reference
+        }
+    }
+
+    @objc private func manageTilePacks() {
+        while true {
+            let packs = library.installedPacks ?? []
+            let dialog = NSAlert()
+            dialog.messageText = "Tile Packs"
+            dialog.informativeText = packs.isEmpty
+                ? "Install a .decklivetiles file to add display choices. Built-in tiles are included with DeckLive."
+                : "Choose an installed pack to remove, or install a .decklivetiles file."
+            dialog.addButton(withTitle: "Done")
+            dialog.addButton(withTitle: "Install…").isEnabled = !loadFailed
+            let remove = dialog.addButton(withTitle: "Uninstall…")
+            remove.isEnabled = !packs.isEmpty && !loadFailed
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 290, height: 28))
+            if !packs.isEmpty {
+                picker.addItems(withTitles: packs.map { "\($0.name) (\($0.id))" })
+                dialog.accessoryView = picker
+            }
+
+            switch dialog.runModal() {
+            case .alertSecondButtonReturn: installTilePack()
+            case .alertThirdButtonReturn:
+                let index = picker.indexOfSelectedItem
+                guard packs.indices.contains(index) else { continue }
+                guard confirmPackChange(title: "Uninstall “\(packs[index].name)”?",
+                                        detail: "Its tiles will become unavailable. Reinstalling the pack restores existing assignments.",
+                                        buttonTitle: "Uninstall") else { continue }
+                var remaining = packs
+                remaining.remove(at: index)
+                applyPacks(remaining)
+            default: return
+            }
+        }
+    }
+
+    private func installTilePack() {
+        let panel = NSOpenPanel()
+        panel.title = "Install Tile Pack"
+        panel.prompt = "Install"
+        panel.allowedContentTypes = [UTType(exportedAs: "org.decklive.tile-pack", conformingTo: .json)]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let pack = try TilePack.read(from: url)
+            var packs = library.installedPacks ?? []
+            if let index = packs.firstIndex(where: { $0.id == pack.id }) {
+                guard confirmPackChange(title: "Replace “\(packs[index].name)”?",
+                                        detail: "Assignments keep using tiles with matching IDs.",
+                                        buttonTitle: "Replace") else { return }
+                packs[index] = pack
+            } else {
+                guard packs.count < 32 else { throw TilePack.Invalid(reason: "DeckLive supports up to 32 installed tile packs.") }
+                packs.append(pack)
+            }
+            applyPacks(packs)
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "Could not install tile pack"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    private func confirmPackChange(title: String, detail: String, buttonTitle: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: buttonTitle)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private func applyPacks(_ packs: [TilePack]) {
+        let previous = library.installedPacks
+        library.installedPacks = packs
+        guard save() else {
+            library.installedPacks = previous
+            let alert = NSAlert()
+            alert.messageText = "Could not save tile packs"
+            alert.informativeText = notice
+            alert.runModal()
+            return
+        }
+        rebuildTileCatalog()
+        updateDisplay()
+        refresh()
     }
 
     @objc private func chooseWeatherLocation() {

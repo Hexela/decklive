@@ -45,3 +45,7 @@ Rainfall shows modelled wet or dry conditions and an estimated time until the ne
 ## Moon phase tile
 
 Choose **Display → Moon phase** on a touch key to see the illuminated part of the Moon and its phase name. DeckLive estimates the phase from the date and time, without a network connection. The illustration lights the right side during waxing and the left during waning. See the [NASA Moon phase catalog](https://eclipse.gsfc.nasa.gov/phase/phasecat.html) for exact phase times.
+
+## Tile packs
+
+Open **Tile Packs…** in the editor or menu bar to install or uninstall a `.decklivetiles` file. Installed tiles appear under **Display** when editing a touch key. See the [developer guide](TILE_DEVELOPERS.md) and [example pack](Examples/Studio.decklivetiles).

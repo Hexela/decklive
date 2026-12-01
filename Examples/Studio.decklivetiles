@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "com.example.studio",
+  "name": "Studio",
+  "tiles": [
+    {
+      "id": "session",
+      "name": "Session",
+      "kind": "label",
+      "label": "Session",
+      "symbol": "music.note",
+      "color": "purple"
+    },
+    {
+      "id": "tempo",
+      "name": "Tempo",
+      "kind": "liveText",
+      "label": "BPM",
+      "symbol": "metronome",
+      "color": "blue"
+    }
+  ]
+}

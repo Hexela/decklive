@@ -10,5 +10,17 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.decklive.tile-pack</string>
+            <key>UTTypeDescription</key><string>DeckLive Tile Pack</string>
+            <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>decklivetiles</string></array>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>

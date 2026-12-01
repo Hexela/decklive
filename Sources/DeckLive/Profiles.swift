@@ -1,17 +1,16 @@
 import AppKit
 import CoreGraphics
 
-enum TileFace: String, Codable {
-    case clock, rainfall, temperature, moon
-
-    var isWeather: Bool { self == .rainfall || self == .temperature }
-}
-
 struct TileStyle: Codable, Hashable {
     var label = ""
     var symbol = ""
     var color = 0
-    var face: TileFace?
+    var face: TileKind?
+    var packTile: String?
+
+    var tileReference: String? {
+        packTile ?? face.map { "\(TilePack.builtInID)/\($0.rawValue)" }
+    }
 }
 
 enum DeckColor: Int, CaseIterable {
@@ -60,6 +59,7 @@ struct ProfileLibrary: Codable {
     var manual: UUID
     var followApps = true
     var weatherLocation: WeatherLocation?
+    var installedPacks: [TilePack]?
 
     static func initial() -> Self {
         var first = DeckSet(name: "General")
@@ -84,12 +84,12 @@ struct ProfileLibrary: Codable {
 
 @MainActor
 enum TileRenderer {
-    static func render(_ style: TileStyle, appIcon: NSImage? = nil, weather: WeatherTile? = nil, moon: MoonPhase? = nil, at date: Date = .now) -> [UInt8] {
+    static func render(_ style: TileStyle, appIcon: NSImage? = nil, weather: WeatherTile? = nil, moon: MoonPhase? = nil, liveText: String? = nil, at date: Date = .now) -> [UInt8] {
         let size = 90
         let blank = [UInt8](repeating: 0, count: size * size * 2)
         let label = String(style.label.prefix(40))
         let symbol = style.symbol.isEmpty ? nil : NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
-        guard moon != nil || weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
+        guard liveText != nil || moon != nil || weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
         guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
               let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return blank }
@@ -108,7 +108,20 @@ enum TileRenderer {
             DeckColor.color(style.color).setFill()
             NSBezierPath(roundedRect: NSRect(x: 2, y: 2, width: 86, height: 86), xRadius: 12, yRadius: 12).fill()
 
-            if let appIcon {
+            if let liveText {
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = .center
+                paragraph.lineBreakMode = .byTruncatingTail
+                let text = liveText as NSString
+                var size: CGFloat = 29
+                var font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .bold)
+                while size > 11 && text.size(withAttributes: [.font: font]).width > 80 {
+                    size -= 1
+                    font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .bold)
+                }
+                text.draw(in: NSRect(x: 5, y: 33, width: 80, height: 38),
+                          withAttributes: [.font: font, .foregroundColor: NSColor.white, .paragraphStyle: paragraph])
+            } else if let appIcon {
                 let side: CGFloat = label.isEmpty ? 76 : 62
                 let rect = NSRect(x: (90 - side) / 2, y: label.isEmpty ? 7 : 23, width: side, height: side)
                 appIcon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
@@ -124,7 +137,7 @@ enum TileRenderer {
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.alignment = .center
                 paragraph.lineBreakMode = .byTruncatingTail
-                let hasIcon = appIcon != nil || symbol != nil
+                let hasIcon = appIcon != nil || symbol != nil || liveText != nil
                 let font = NSFont.systemFont(ofSize: hasIcon ? 13 : 16, weight: .semibold)
                 (label as NSString).draw(in: NSRect(x: 5, y: appIcon != nil ? 4 : (hasIcon ? 10 : 32), width: 80, height: 22),
                                          withAttributes: [.font: font, .foregroundColor: NSColor.white, .paragraphStyle: paragraph])
