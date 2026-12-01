@@ -2,7 +2,9 @@ import AppKit
 import CoreGraphics
 
 enum TileFace: String, Codable {
-    case clock
+    case clock, rainfall, temperature
+
+    var isWeather: Bool { self == .rainfall || self == .temperature }
 }
 
 struct TileStyle: Codable, Hashable {
@@ -57,6 +59,7 @@ struct ProfileLibrary: Codable {
     var sets: [DeckSet]
     var manual: UUID
     var followApps = true
+    var weatherLocation: WeatherLocation?
 
     static func initial() -> Self {
         var first = DeckSet(name: "General")
@@ -81,12 +84,12 @@ struct ProfileLibrary: Codable {
 
 @MainActor
 enum TileRenderer {
-    static func render(_ style: TileStyle, appIcon: NSImage? = nil, at date: Date = .now) -> [UInt8] {
+    static func render(_ style: TileStyle, appIcon: NSImage? = nil, weather: WeatherTile? = nil, at date: Date = .now) -> [UInt8] {
         let size = 90
         let blank = [UInt8](repeating: 0, count: size * size * 2)
         let label = String(style.label.prefix(40))
         let symbol = style.symbol.isEmpty ? nil : NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
-        guard appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
+        guard weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
         guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
               let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return blank }
@@ -95,7 +98,9 @@ enum TileRenderer {
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSColor.black.setFill()
         NSRect(x: 0, y: 0, width: size, height: size).fill()
-        if style.face == .clock && appIcon == nil {
+        if let weather {
+            drawWeather(weather, rainfall: style.face == .rainfall)
+        } else if style.face == .clock && appIcon == nil {
             drawClock(color: style.color, date: date)
         } else {
             DeckColor.color(style.color).setFill()
@@ -134,6 +139,59 @@ enum TileRenderer {
             result[2 * i + 1] = UInt8(pixel >> 8)
         }
         return result
+    }
+
+    private static func drawWeather(_ weather: WeatherTile, rainfall: Bool) {
+        let top = rainfall ? NSColor(srgbRed: 0.1, green: 0.34, blue: 0.55, alpha: 1)
+                          : NSColor(srgbRed: 0.42, green: 0.22, blue: 0.32, alpha: 1)
+        let bounds = NSRect(x: 1, y: 1, width: 88, height: 88)
+        NSGradient(starting: NSColor(srgbRed: 0.04, green: 0.09, blue: 0.17, alpha: 1), ending: top)?
+            .draw(in: NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8), angle: 90)
+
+        func text(_ value: String, x: CGFloat = 45, y: CGFloat, size: CGFloat, color: NSColor = .white) {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold),
+                .foregroundColor: color
+            ]
+            let string = value as NSString
+            let measured = string.size(withAttributes: attributes)
+            string.draw(at: CGPoint(x: x - measured.width / 2, y: y), withAttributes: attributes)
+        }
+
+        switch weather {
+        case .message(let value):
+            text(rainfall ? "RAINFALL" : "TEMPERATURE", y: 67, size: 9)
+            text(value, y: 35, size: 9)
+        case .temperature(let now, let low, let high):
+            text("TEMP · °C", y: 72, size: 9)
+            text(now, y: 28, size: 36)
+            text(low, x: 23, y: 10, size: 14, color: .systemCyan)
+            text(high, x: 67, y: 10, size: 14, color: .systemOrange)
+            text("LOW", x: 23, y: 3, size: 7)
+            text("HIGH", x: 67, y: 3, size: 7)
+        case .rain(let wet, let timing, let phase):
+            text(wet ? "RAIN NOW" : "DRY NOW", y: 70, size: 11)
+            let symbol = wet ? "cloud.fill" : "cloud"
+            let configuration = NSImage.SymbolConfiguration(pointSize: 32, weight: .medium)
+                .applying(.init(paletteColors: [.white]))
+            NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(configuration)?
+                .draw(in: NSRect(x: 22, y: wet ? 39 : 29, width: 46, height: 28))
+            if wet {
+                NSColor.systemCyan.setStroke()
+                for index in 0..<5 {
+                    let x = 27 + CGFloat(index) * 8
+                    let y = 24 + CGFloat((index + phase) % 3) * 3
+                    let drop = NSBezierPath()
+                    drop.lineWidth = 2
+                    drop.lineCapStyle = .round
+                    drop.move(to: CGPoint(x: x, y: y))
+                    drop.line(to: CGPoint(x: x + 2, y: y + 6))
+                    drop.stroke()
+                }
+            }
+            text(timing, y: 7, size: 10)
+        }
     }
 
     private static func drawClock(color: Int, date: Date) {

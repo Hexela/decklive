@@ -16,7 +16,11 @@ final class DeckApp: NSObject, NSApplicationDelegate {
     private var driver: LiveSDriver!
     private var pendingDisplay: Task<Void, Never>?
     private var revision: UInt64 = 0
-    private var clockTimer: Timer?
+    private var displayTimer: Timer?
+    private var weatherTask: Task<Void, Never>?
+    private var forecast: (data: WeatherForecast, fetchedAt: Date)?
+    private var nextWeatherRequest = Date.distantPast
+    private var weatherPixels: [TileFace: (face: WeatherTile, pixels: [UInt8])] = [:]
     private var connected = false
     private struct TileCacheKey: Hashable {
         let style: TileStyle
@@ -90,8 +94,9 @@ final class DeckApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        clockTimer?.invalidate()
-        clockTimer = nil
+        displayTimer?.invalidate()
+        displayTimer = nil
+        weatherTask?.cancel()
         pendingDisplay?.cancel()
         Task {
             await driver.disconnect()
@@ -157,13 +162,22 @@ final class DeckApp: NSObject, NSApplicationDelegate {
 
     private func updateDisplay(advanceRevision: Bool = true) {
         guard let set = library.sets.first(where: { $0.id == activeID }) else { return }
-        let hasClock = set.tiles.contains { key, style in
-            style.face == .clock && set.actions[key]?.launchBundleID == nil
-        }
-        if advanceRevision { revision &+= 1 }
-        updateClockTimer(needed: connected && hasClock)
-        let version = revision
+        let visibleFaces = Set(set.tiles.compactMap { key, style in
+            set.actions[key]?.launchBundleID == nil ? style.face : nil
+        })
         let date = Date.now
+        let needsWeather = visibleFaces.contains(where: \.isWeather)
+        updateWeather(needed: connected && needsWeather, at: date)
+        let freshForecast = forecast.flatMap { date.timeIntervalSince($0.fetchedAt) < 1800 ? $0.data : nil }
+        let rain = visibleFaces.contains(.rainfall) ? freshForecast?.rainfall(at: date) : nil
+        let temperature = visibleFaces.contains(.temperature) ? freshForecast?.temperature(at: date) : nil
+        let animatedRain: Bool
+        if case .rain(wet: true, timing: _, phase: _) = rain { animatedRain = true }
+        else { animatedRain = false }
+        let interval: TimeInterval = visibleFaces.contains(.clock) || animatedRain ? 1 : (needsWeather && library.weatherLocation != nil ? 30 : 0)
+        updateDisplayTimer(interval: connected ? interval : 0)
+        if advanceRevision { revision &+= 1 }
+        let version = revision
         var clockPixels: [Int: [UInt8]] = [:]
         let tiles = (0..<15).map { index in
             let key = Control.tile(index).key
@@ -173,6 +187,14 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                 if let cached = clockPixels[style.color] { return cached }
                 let pixels = TileRenderer.render(style, at: date)
                 clockPixels[style.color] = pixels
+                return pixels
+            }
+            if let face = style.face, face.isWeather, bundleID == nil {
+                let status = library.weatherLocation == nil ? "Set location" : (weatherTask != nil ? "Loading…" : "Weather unavailable")
+                let presentation = (face == .rainfall ? rain : temperature) ?? .message(status)
+                if let cached = weatherPixels[face], cached.face == presentation { return cached.pixels }
+                let pixels = TileRenderer.render(style, weather: presentation)
+                weatherPixels[face] = (presentation, pixels)
                 return pixels
             }
             let keyForCache = TileCacheKey(style: style, bundleID: bundleID)
@@ -194,20 +216,39 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func updateClockTimer(needed: Bool) {
-        if !needed {
-            clockTimer?.invalidate()
-            clockTimer = nil
-        } else if clockTimer == nil {
-            let nextSecond = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970) + 1)
-            let timer = Timer(fireAt: nextSecond, interval: 1, target: self, selector: #selector(tickClock), userInfo: nil, repeats: true)
-            timer.tolerance = 0.06
-            RunLoop.main.add(timer, forMode: .common)
-            clockTimer = timer
-        }
+    private func updateDisplayTimer(interval: TimeInterval) {
+        if displayTimer?.timeInterval == interval { return }
+        displayTimer?.invalidate()
+        displayTimer = nil
+        guard interval > 0 else { return }
+        let next = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970) + interval)
+        let timer = Timer(fireAt: next, interval: interval, target: self, selector: #selector(tickDisplay), userInfo: nil, repeats: true)
+        timer.tolerance = interval == 1 ? 0.06 : 2
+        RunLoop.main.add(timer, forMode: .common)
+        displayTimer = timer
     }
 
-    @objc private func tickClock() { updateDisplay(advanceRevision: false) }
+    @objc private func tickDisplay() { updateDisplay(advanceRevision: false) }
+
+    private func updateWeather(needed: Bool, at date: Date) {
+        guard needed, let location = library.weatherLocation else {
+            if let weatherTask {
+                weatherTask.cancel()
+                self.weatherTask = nil
+            }
+            return
+        }
+        guard weatherTask == nil, date >= nextWeatherRequest else { return }
+        weatherTask = Task { [weak self] in
+            let result = try? await WeatherForecast.fetch(at: location)
+            guard !Task.isCancelled, let self else { return }
+            let now = Date.now
+            self.weatherTask = nil
+            if let result { self.forecast = (result, now) }
+            self.nextWeatherRequest = now.addingTimeInterval(result == nil ? 120 : 600)
+            self.updateDisplay(advanceRevision: false)
+        }
+    }
 
     private func receive(_ event: DriverEvent) {
         switch event {
@@ -215,7 +256,10 @@ final class DeckApp: NSObject, NSApplicationDelegate {
             connection = value
             connected = isConnected
             if isConnected { updateDisplay(advanceRevision: false) }
-            else { updateClockTimer(needed: false) }
+            else {
+                updateDisplayTimer(interval: 0)
+                updateWeather(needed: false, at: .now)
+            }
             refreshStatus()
         case .input(let control, let count, let version):
             guard version == revision, let set = library.sets.first(where: { $0.id == activeID }),
@@ -480,6 +524,14 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                     continue
                 }
                 button.toolTip = control.title
+                if style.face?.isWeather == true {
+                    let rainfall = style.face == .rainfall
+                    button.title = rainfall ? "Rainfall" : "Temperature"
+                    button.image = NSImage(systemSymbolName: rainfall ? "cloud.rain" : "thermometer.medium", accessibilityDescription: nil)
+                    button.imagePosition = .imageAbove
+                    button.bezelColor = DeckColor.color(rainfall ? 1 : 3)
+                    continue
+                }
                 if style.face == .clock {
                     button.title = "Clock"
                     button.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
@@ -556,11 +608,13 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Background"), colors]))
             } else {
-                let face = picker(["Label and icon", "Analogue clock"], style.face == .clock ? 1 : 0,
+                let face = picker(["Label and icon", "Analogue clock", "Rainfall", "Temperature"], Self.tileFaces.firstIndex(of: style.face) ?? 0,
                                   action: #selector(changeTileFace(_:)))
                 tileFace = face
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Display"), face]))
-                if style.face == .clock {
+                if style.face?.isWeather == true {
+                    editPanel.addArrangedSubview(button("Weather location…", #selector(chooseWeatherLocation)))
+                } else if style.face == .clock {
                     editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Dial color"), colors]))
                 } else {
                     let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Display label")
@@ -702,10 +756,50 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         updateMenu()
     }
 
+    private static let tileFaces: [TileFace?] = [nil, .clock, .rainfall, .temperature]
+
     @objc private func changeTileFace(_ sender: NSPopUpButton) {
-        guard sender === tileFace, sender.indexOfSelectedItem >= 0 else { return }
+        let index = sender.indexOfSelectedItem
+        guard sender === tileFace, Self.tileFaces.indices.contains(index) else { return }
         let key = selected.key
-        mutate { $0.tiles[key, default: TileStyle()].face = sender.indexOfSelectedItem == 1 ? .clock : nil }
+        mutate { $0.tiles[key, default: TileStyle()].face = Self.tileFaces[index] }
+    }
+
+    @objc private func chooseWeatherLocation() {
+        let alert = NSAlert()
+        alert.messageText = "Weather location"
+        alert.informativeText = "Enter coordinates for a city or area. DeckLive sends them to Open-Meteo to get the forecast for all weather tiles."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let latitude = NSTextField(string: library.weatherLocation.map { String($0.latitude) } ?? "")
+        let longitude = NSTextField(string: library.weatherLocation.map { String($0.longitude) } ?? "")
+        latitude.placeholderString = "−90 to 90"
+        longitude.placeholderString = "−180 to 180"
+        let form = NSGridView(views: [
+            [NSTextField(labelWithString: "Latitude"), latitude],
+            [NSTextField(labelWithString: "Longitude"), longitude]
+        ])
+        form.column(at: 0).xPlacement = .trailing
+        form.column(at: 1).xPlacement = .fill
+        form.frame.size = NSSize(width: 270, height: 56)
+        alert.accessoryView = form
+        alert.window.initialFirstResponder = latitude
+
+        while alert.runModal() == .alertFirstButtonReturn {
+            guard let location = WeatherLocation(latitude: latitude.stringValue, longitude: longitude.stringValue) else {
+                alert.informativeText = "Use decimal coordinates. Latitude must be between −90 and 90 and longitude between −180 and 180."
+                continue
+            }
+            guard location != library.weatherLocation else { return }
+            weatherTask?.cancel()
+            weatherTask = nil
+            forecast = nil
+            nextWeatherRequest = .distantPast
+            library.weatherLocation = location
+            save()
+            updateDisplay(advanceRevision: false)
+            return
+        }
     }
 
     @objc private func changeTileLabel(_ sender: NSTextField) {

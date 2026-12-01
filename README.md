@@ -35,3 +35,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the build and hardware smoke-test ste
 ## License
 
 DeckLive is licensed under the [GNU General Public License, version 3](LICENSE) (`GPL-3.0-only`).
+
+## Weather tiles
+
+Choose **Display → Rainfall** or **Temperature** on a touch key, then choose **Weather location…** to enter decimal coordinates for your area. All weather tiles share that location. DeckLive sends the coordinates to [Open-Meteo](https://open-meteo.com/en/docs) when a weather tile is visible on a connected deck. The hosted free API is for [non-commercial use](https://open-meteo.com/en/terms).
+
+Rainfall shows modelled wet or dry conditions and an estimated time until the next change when the forecast contains one. The rain graphic animates once per second when wet. Temperature shows the current reading and today's expected low and high in Celsius. Forecasts refresh about every ten minutes while in use.
