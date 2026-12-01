@@ -20,6 +20,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
     private var weatherTask: Task<Void, Never>?
     private var forecast: (data: WeatherForecast, fetchedAt: Date)?
     private var nextWeatherRequest = Date.distantPast
+    private var moonPixels: (phase: MoonPhase, pixels: [UInt8])?
     private var weatherPixels: [TileFace: (face: WeatherTile, pixels: [UInt8])] = [:]
     private var connected = false
     private struct TileCacheKey: Hashable {
@@ -174,7 +175,11 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         let animatedRain: Bool
         if case .rain(wet: true, timing: _, phase: _) = rain { animatedRain = true }
         else { animatedRain = false }
-        let interval: TimeInterval = visibleFaces.contains(.clock) || animatedRain ? 1 : (needsWeather && library.weatherLocation != nil ? 30 : 0)
+        let moon = visibleFaces.contains(.moon) ? MoonPhase(at: date) : nil
+        let interval: TimeInterval
+        if visibleFaces.contains(.clock) || animatedRain { interval = 1 }
+        else if needsWeather && library.weatherLocation != nil { interval = 30 }
+        else { interval = moon == nil ? 0 : 900 }
         updateDisplayTimer(interval: connected ? interval : 0)
         if advanceRevision { revision &+= 1 }
         let version = revision
@@ -187,6 +192,12 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                 if let cached = clockPixels[style.color] { return cached }
                 let pixels = TileRenderer.render(style, at: date)
                 clockPixels[style.color] = pixels
+                return pixels
+            }
+            if style.face == .moon, bundleID == nil, let moon {
+                if let cached = moonPixels, cached.phase == moon { return cached.pixels }
+                let pixels = TileRenderer.render(style, moon: moon)
+                moonPixels = (moon, pixels)
                 return pixels
             }
             if let face = style.face, face.isWeather, bundleID == nil {
@@ -524,6 +535,13 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                     continue
                 }
                 button.toolTip = control.title
+                if style.face == .moon {
+                    button.title = "Moon phase"
+                    button.image = NSImage(systemSymbolName: "moonphase.first.quarter", accessibilityDescription: nil)
+                    button.imagePosition = .imageAbove
+                    button.bezelColor = DeckColor.color(0)
+                    continue
+                }
                 if style.face?.isWeather == true {
                     let rainfall = style.face == .rainfall
                     button.title = rainfall ? "Rainfall" : "Temperature"
@@ -608,7 +626,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Background"), colors]))
             } else {
-                let face = picker(["Label and icon", "Analogue clock", "Rainfall", "Temperature"], Self.tileFaces.firstIndex(of: style.face) ?? 0,
+                let face = picker(["Label and icon", "Analogue clock", "Rainfall", "Temperature", "Moon phase"], Self.tileFaces.firstIndex(of: style.face) ?? 0,
                                   action: #selector(changeTileFace(_:)))
                 tileFace = face
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Display"), face]))
@@ -616,7 +634,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
                     editPanel.addArrangedSubview(button("Weather location…", #selector(chooseWeatherLocation)))
                 } else if style.face == .clock {
                     editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Dial color"), colors]))
-                } else {
+                } else if style.face != .moon {
                     let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Display label")
                     labelField = label
                     editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
@@ -756,7 +774,7 @@ final class DeckApp: NSObject, NSApplicationDelegate {
         updateMenu()
     }
 
-    private static let tileFaces: [TileFace?] = [nil, .clock, .rainfall, .temperature]
+    private static let tileFaces: [TileFace?] = [nil, .clock, .rainfall, .temperature, .moon]
 
     @objc private func changeTileFace(_ sender: NSPopUpButton) {
         let index = sender.indexOfSelectedItem

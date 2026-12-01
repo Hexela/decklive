@@ -2,7 +2,7 @@ import AppKit
 import CoreGraphics
 
 enum TileFace: String, Codable {
-    case clock, rainfall, temperature
+    case clock, rainfall, temperature, moon
 
     var isWeather: Bool { self == .rainfall || self == .temperature }
 }
@@ -84,12 +84,12 @@ struct ProfileLibrary: Codable {
 
 @MainActor
 enum TileRenderer {
-    static func render(_ style: TileStyle, appIcon: NSImage? = nil, weather: WeatherTile? = nil, at date: Date = .now) -> [UInt8] {
+    static func render(_ style: TileStyle, appIcon: NSImage? = nil, weather: WeatherTile? = nil, moon: MoonPhase? = nil, at date: Date = .now) -> [UInt8] {
         let size = 90
         let blank = [UInt8](repeating: 0, count: size * size * 2)
         let label = String(style.label.prefix(40))
         let symbol = style.symbol.isEmpty ? nil : NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
-        guard weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
+        guard moon != nil || weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
         guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
               let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return blank }
@@ -98,7 +98,9 @@ enum TileRenderer {
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSColor.black.setFill()
         NSRect(x: 0, y: 0, width: size, height: size).fill()
-        if let weather {
+        if let moon {
+            drawMoon(moon)
+        } else if let weather {
             drawWeather(weather, rainfall: style.face == .rainfall)
         } else if style.face == .clock && appIcon == nil {
             drawClock(color: style.color, date: date)
@@ -139,6 +141,56 @@ enum TileRenderer {
             result[2 * i + 1] = UInt8(pixel >> 8)
         }
         return result
+    }
+
+    private static func drawMoon(_ phase: MoonPhase) {
+        let background = NSBezierPath(roundedRect: NSRect(x: 1, y: 1, width: 88, height: 88), xRadius: 8, yRadius: 8)
+        NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 1).setFill()
+        background.fill()
+        let center = CGPoint(x: 45, y: 51)
+        let radius: CGFloat = 30
+        let circle = NSBezierPath(ovalIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                               width: radius * 2, height: radius * 2))
+        NSColor(srgbRed: 0.16, green: 0.20, blue: 0.29, alpha: 1).setFill()
+        circle.fill()
+        NSColor(srgbRed: 0.32, green: 0.38, blue: 0.48, alpha: 1).setStroke()
+        circle.stroke()
+
+        if phase.illumination > 0 {
+            let light = NSBezierPath()
+            let side: CGFloat = phase.waxing ? 1 : -1
+            let terminator = 1 - 2 * phase.illumination
+            for step in 0...60 {
+                let y = Double(step - 30)
+                let edge = sqrt(max(0, radius * radius - y * y))
+                let point = CGPoint(x: center.x + side * edge, y: center.y + y)
+                if step == 0 { light.move(to: point) }
+                else { light.line(to: point) }
+            }
+            for step in (0...60).reversed() {
+                let y = Double(step - 30)
+                let edge = sqrt(max(0, radius * radius - y * y))
+                light.line(to: CGPoint(x: center.x + side * edge * terminator, y: center.y + y))
+            }
+            light.close()
+            NSGraphicsContext.saveGraphicsState()
+            light.addClip()
+            NSGradient(starting: NSColor(srgbRed: 0.65, green: 0.70, blue: 0.77, alpha: 1),
+                       ending: NSColor(srgbRed: 0.96, green: 0.94, blue: 0.86, alpha: 1))?
+                .draw(in: circle.bounds, angle: 35)
+            NSColor(srgbRed: 0.37, green: 0.42, blue: 0.50, alpha: 0.28).setFill()
+            for (x, y, width, height) in [(27, 52, 15, 10), (39, 59, 17, 13), (50, 46, 13, 9),
+                                          (33, 36, 9, 7), (55, 64, 6, 5), (57, 33, 6, 5)] {
+                NSBezierPath(ovalIn: NSRect(x: x, y: y, width: width, height: height)).fill()
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        (phase.name as NSString).draw(in: NSRect(x: 1, y: 4, width: 88, height: 14),
+                                      withAttributes: [.font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+                                                       .foregroundColor: NSColor.white, .paragraphStyle: paragraph])
     }
 
     private static func drawWeather(_ weather: WeatherTile, rainfall: Bool) {
