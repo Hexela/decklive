@@ -1,0 +1,37 @@
+# DeckLive
+
+DeckLive is a native macOS editor and user-space USB serial driver for the Loupedeck Live S (USB ID `2ec2:0006`). It uses macOS's built-in serial support and runs as a single Swift/AppKit process. DeckLive has no third-party runtime dependencies and can run without Logitech's software. Only one application can control the deck at a time.
+
+## Build and run
+
+On macOS 15 or newer, with a Swift 6.2 or newer toolchain:
+
+```sh
+./build-app.sh
+open dist/DeckLive.app
+```
+
+The build is ad-hoc signed for local use. If DeckLive reports that the device is in use, quit the Logitech/Loupedeck software and its background service (`LogiPluginService`), then choose **Reconnect Device** in the DeckLive menu. DeckLive also retries periodically when disconnected.
+
+On first launch, press **Home** on the deck to switch between the included **General** and **Focus** sets. The Finder tile should disappear in Focus and return in General.
+
+## Configure the deck
+
+- Select a set and click a control to edit its assignment. Each of the 15 touch keys can show a label and icon or a square analogue clock. Choose **Display → Analogue clock** and set the dial color. The clock uses local time and refreshes once per second when its set is active and the deck is connected. The Home and numbered buttons can have their own LED colors.
+- Assign actions to touch keys, physical buttons, and each dial's press, left turn, and right turn. Actions include keyboard shortcuts, launching apps, opening HTTP(S) links, and switching sets. Grant DeckLive Accessibility access in System Settings to enable keyboard shortcuts.
+- Use **Activate**, the menu bar menu, or a mapped set action to switch layouts. Link a set to an app and enable **Follow active app** to switch on app activation. Apps without a linked set use the most recently selected manual set.
+- Close the editor to keep the driver running from the menu bar. Quit DeckLive to release the deck. Settings are saved in `~/Library/Application Support/DeckLive/profiles.json`.
+
+The driver listens for serial reads and app-activation notifications and sends only changed tiles and lights. This build targets the Live S's USB serial transport.
+
+## Protocol references
+
+ [foxxyz/loupedeck](https://github.com/foxxyz/loupedeck) and [RadiatorTwo/LoupixDeck](https://github.com/RadiatorTwo/LoupixDeck).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the build and hardware smoke-test steps.
+
+## License
+
+DeckLive is licensed under the [GNU General Public License, version 3](LICENSE) (`GPL-3.0-only`).

@@ -1,0 +1,750 @@
+import AppKit
+import ApplicationServices
+
+@main
+@MainActor
+final class DeckApp: NSObject, NSApplicationDelegate {
+    private var library = ProfileLibrary.initial()
+    private var activeID: UUID?
+    private var editingID: UUID?
+    private var frontApp: String?
+    private var selected: Control = .tile(0)
+    private var loadFailed = false
+    private var storageURL = ProfileLibrary.location
+    private var window: NSWindow!
+    private var menuItem: NSStatusItem!
+    private var driver: LiveSDriver!
+    private var pendingDisplay: Task<Void, Never>?
+    private var revision: UInt64 = 0
+    private var clockTimer: Timer?
+    private var connected = false
+    private var tileCache: [TileStyle: [UInt8]] = [:]
+    private var connection = "Looking for Live S…"
+    private var notice = ""
+    private let setPicker = NSPopUpButton()
+    private let status = NSTextField(labelWithString: "")
+    private let activeLabel = NSTextField(labelWithString: "")
+    private let editPanel = NSStackView()
+    private let layout = NSStackView()
+    private let follow = NSButton(checkboxWithTitle: "Follow active app", target: nil, action: nil)
+    private var controls: [NSButton: Control] = [:]
+    private var nameField: NSTextField?
+    private var tileFace: NSPopUpButton?
+    private var labelField: NSTextField?
+    private var symbolPicker: NSPopUpButton?
+    private var tileColor: NSPopUpButton?
+    private var lightPicker: NSPopUpButton?
+    private var kindPicker: NSPopUpButton?
+    private var valueField: NSTextField?
+    private var destinationPicker: NSPopUpButton?
+
+    private static let symbols = ["", "folder", "arrow.right", "play.fill", "pause.fill", "stop.fill", "backward.fill",
+                                  "forward.fill", "speaker.wave.2", "speaker.slash", "mic", "camera", "gearshape",
+                                  "keyboard", "scissors", "doc.on.doc", "clipboard", "magnifyingglass", "star",
+                                  "moon", "sun.max", "music.note", "link", "terminal", "globe", "rectangle.on.rectangle"]
+
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = DeckApp()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.run()
+        withExtendedLifetime(delegate) {}
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let arguments = ProcessInfo.processInfo.arguments.dropFirst()
+        let testPort = arguments.count == 2 && arguments.first == "--test-port" ? arguments.last : nil
+        if testPort != nil { storageURL = FileManager.default.temporaryDirectory.appending(path: "DeckLive-\(UUID())/profiles.json") }
+        do {
+            let url = storageURL
+            if FileManager.default.fileExists(atPath: url.path) {
+                let saved = try JSONDecoder().decode(ProfileLibrary.self, from: Data(contentsOf: url))
+                if saved.sets.isEmpty || Set(saved.sets.map(\.id)).count != saved.sets.count { throw CocoaError(.fileReadCorruptFile) }
+                library = saved
+                if !library.sets.contains(where: { $0.id == library.manual }) { library.manual = library.sets[0].id }
+            }
+        } catch {
+            loadFailed = true
+            notice = "The profile file could not be read. Changes are temporary."
+        }
+
+        driver = LiveSDriver(testPort: testPort) { [weak self] event in
+            DispatchQueue.main.async { self?.receive(event) }
+        }
+        makeWindow()
+        makeMenu()
+        frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        if frontApp == Bundle.main.bundleIdentifier { frontApp = nil }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
+                                                          name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        resolveSet()
+        editingID = activeID
+        refresh()
+        openEditor()
+        Task { await driver.connect() }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        clockTimer?.invalidate()
+        clockTimer = nil
+        pendingDisplay?.cancel()
+        Task {
+            await driver.disconnect()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openEditor()
+        return true
+    }
+
+    @objc private func openEditor() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    @objc private func appActivated(_ note: Notification) {
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let identifier = app.bundleIdentifier, identifier != Bundle.main.bundleIdentifier else { return }
+        guard frontApp != identifier else { return }
+        frontApp = identifier
+        resolveSet()
+    }
+
+    private var editingIndex: Int { library.sets.firstIndex { $0.id == editingID } ?? 0 }
+
+    private func resolveSet() {
+        let automatic = library.followApps && frontApp != nil ? library.sets.first { $0.application == frontApp }?.id : nil
+        setActive(automatic ?? library.manual)
+    }
+
+    private func setActive(_ id: UUID) {
+        guard activeID != id else { return }
+        activeID = id
+        updateDisplay()
+        refreshStatus()
+        updateMenu()
+    }
+
+    private func activateSet(_ id: UUID) {
+        guard library.sets.contains(where: { $0.id == id }) else { return }
+        library.manual = id
+        save()
+        setActive(id)
+    }
+
+    private func save() {
+        guard !loadFailed else { return }
+        do {
+            let url = storageURL
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(library).write(to: url, options: .atomic)
+            if notice.hasPrefix("Could not save") { notice = "" }
+        } catch {
+            notice = "Could not save sets: \(error.localizedDescription)"
+        }
+        refreshStatus()
+    }
+
+    private func updateDisplay(advanceRevision: Bool = true) {
+        guard let set = library.sets.first(where: { $0.id == activeID }) else { return }
+        let hasClock = set.tiles.values.contains { $0.face == .clock }
+        if advanceRevision { revision &+= 1 }
+        updateClockTimer(needed: connected && hasClock)
+        let version = revision
+        let date = Date.now
+        var clockPixels: [Int: [UInt8]] = [:]
+        let tiles = (0..<15).map { index in
+            let style = set.tiles[Control.tile(index).key] ?? TileStyle()
+            if style.face == .clock {
+                if let cached = clockPixels[style.color] { return cached }
+                let pixels = TileRenderer.render(style, at: date)
+                clockPixels[style.color] = pixels
+                return pixels
+            }
+            if let cached = tileCache[style] { return cached }
+            if tileCache.count >= 45 { tileCache.removeAll(keepingCapacity: true) }
+            let pixels = TileRenderer.render(style)
+            tileCache[style] = pixels
+            return pixels
+        }
+        let lights = (0..<4).map { index in
+            set.lights[Control.button(index).key].map(DeckColor.rgb) ?? [0, 0, 0]
+        }
+        let appearance = DeckAppearance(tiles: tiles, lights: lights)
+        pendingDisplay?.cancel()
+        pendingDisplay = Task {
+            guard !Task.isCancelled else { return }
+            await driver.show(appearance, revision: version)
+        }
+    }
+
+    private func updateClockTimer(needed: Bool) {
+        if !needed {
+            clockTimer?.invalidate()
+            clockTimer = nil
+        } else if clockTimer == nil {
+            let nextSecond = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970) + 1)
+            let timer = Timer(fireAt: nextSecond, interval: 1, target: self, selector: #selector(tickClock), userInfo: nil, repeats: true)
+            timer.tolerance = 0.06
+            RunLoop.main.add(timer, forMode: .common)
+            clockTimer = timer
+        }
+    }
+
+    @objc private func tickClock() { updateDisplay(advanceRevision: false) }
+
+    private func receive(_ event: DriverEvent) {
+        switch event {
+        case .status(let value, let isConnected):
+            connection = value
+            connected = isConnected
+            if isConnected { updateDisplay(advanceRevision: false) }
+            else { updateClockTimer(needed: false) }
+            refreshStatus()
+        case .input(let control, let count, let version):
+            guard version == revision, let set = library.sets.first(where: { $0.id == activeID }),
+                  let action = set.actions[control.key] else { return }
+            perform(action, count: count)
+        }
+    }
+
+    private func perform(_ action: DeckAction, count: Int) {
+        switch action.kind {
+        case .none: break
+        case .shortcut:
+            guard let shortcut = action.shortcut else { return }
+            guard AXIsProcessTrusted() else {
+                notice = "Allow DeckLive in Privacy & Security → Accessibility to send shortcuts."
+                refreshStatus()
+                return
+            }
+            if notice.hasPrefix("Allow DeckLive") { notice = ""; refreshStatus() }
+            for _ in 0..<min(count, 32) {
+                for down in [true, false] {
+                    let event = CGEvent(keyboardEventSource: nil, virtualKey: shortcut.code, keyDown: down)
+                    event?.flags = CGEventFlags(rawValue: shortcut.modifiers)
+                    event?.post(tap: .cghidEventTap)
+                }
+            }
+        case .openApp:
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: action.value) {
+                NSWorkspace.shared.openApplication(at: url, configuration: .init()) { _, _ in }
+            }
+        case .openURL:
+            if let url = URL(string: action.value), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) {
+                NSWorkspace.shared.open(url)
+            }
+        case .switchSet:
+            if let id = UUID(uuidString: action.value) { activateSet(id) }
+        case .nextSet:
+            if let index = library.sets.firstIndex(where: { $0.id == activeID }) {
+                activateSet(library.sets[(index + 1) % library.sets.count].id)
+            }
+        }
+    }
+
+    private func makeWindow() {
+        let frame = NSRect(x: 0, y: 0, width: 830, height: 530)
+        window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        window.title = "DeckLive"
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = frame.size
+        window.center()
+        let root = NSStackView()
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 14
+        root.translatesAutoresizingMaskIntoConstraints = false
+        let content = NSView()
+        window.contentView = content
+        content.addSubview(root)
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            root.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            root.topAnchor.constraint(equalTo: content.topAnchor, constant: 20)
+        ])
+
+        setPicker.target = self
+        setPicker.action = #selector(pickSet)
+        setPicker.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        follow.target = self
+        follow.action = #selector(toggleFollow)
+        root.addArrangedSubview(row([NSTextField(labelWithString: "Edit set"), setPicker, button("New", #selector(addSet)),
+                                     button("Duplicate", #selector(duplicateSet)), button("Delete…", #selector(deleteSet)),
+                                     button("Activate", #selector(useEditedSet)), follow]))
+        activeLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        root.addArrangedSubview(activeLabel)
+
+        layout.orientation = .vertical
+        layout.alignment = .leading
+        layout.spacing = 6
+        for y in 0..<3 {
+            layout.addArrangedSubview(row((0..<5).map { controlButton(.tile(y * 5 + $0), width: 82, height: 62) }))
+        }
+        layout.addArrangedSubview(row((0..<4).map { controlButton(.button($0), width: 104, height: 30) }))
+        for i in 0..<2 {
+            layout.addArrangedSubview(row([controlButton(.dialPress(i), width: 142, height: 28),
+                                           controlButton(.dialLeft(i), width: 142, height: 28),
+                                           controlButton(.dialRight(i), width: 142, height: 28)]))
+        }
+        editPanel.orientation = .vertical
+        editPanel.alignment = .leading
+        editPanel.spacing = 8
+        root.addArrangedSubview(row([layout, editPanel], spacing: 22, alignment: .top))
+        status.textColor = .secondaryLabelColor
+        status.lineBreakMode = .byWordWrapping
+        status.maximumNumberOfLines = 3
+        root.addArrangedSubview(status)
+        status.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor).isActive = true
+    }
+
+    private func row(_ views: [NSView], spacing: CGFloat = 6, alignment: NSLayoutConstraint.Attribute = .centerY) -> NSStackView {
+        let stack = NSStackView(views: views)
+        stack.orientation = .horizontal
+        stack.alignment = alignment
+        stack.spacing = spacing
+        return stack
+    }
+
+    private func button(_ title: String, _ action: Selector) -> NSButton {
+        NSButton(title: title, target: self, action: action)
+    }
+
+    private func controlButton(_ control: Control, width: CGFloat, height: CGFloat) -> NSButton {
+        let button = button(control.title, #selector(pickControl(_:)))
+        button.bezelStyle = .regularSquare
+        button.widthAnchor.constraint(equalToConstant: width).isActive = true
+        button.heightAnchor.constraint(equalToConstant: height).isActive = true
+        button.setAccessibilityLabel(control.title)
+        controls[button] = control
+        return button
+    }
+
+    private func makeMenu() {
+        let main = NSMenu()
+        let item = NSMenuItem()
+        item.submenu = NSMenu(title: "DeckLive")
+        item.submenu?.addItem(withTitle: "Quit DeckLive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(item)
+        let edit = NSMenuItem()
+        edit.submenu = NSMenu(title: "Edit")
+        for (title, selector, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
+            edit.submenu?.addItem(withTitle: title, action: Selector(selector), keyEquivalent: key)
+        }
+        main.addItem(edit)
+        NSApp.mainMenu = main
+        menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        menuItem.button?.image = NSImage(systemSymbolName: "square.grid.3x3.fill", accessibilityDescription: "DeckLive")
+        updateMenu()
+    }
+
+    private func updateMenu() {
+        guard let menuItem else { return }
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector, id: UUID? = nil) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = id
+            return item
+        }
+        _ = add("Open Editor", #selector(openEditor))
+        _ = add("Reconnect Device", #selector(reconnect))
+        menu.addItem(.separator())
+        for set in library.sets {
+            add(set.name, #selector(useMenuSet(_:)), id: set.id).state = set.id == activeID ? .on : .off
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit DeckLive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        menuItem.menu = menu
+    }
+
+    private func refreshStatus() {
+        guard window != nil else { return }
+        let name = library.sets.first { $0.id == activeID }?.name ?? "—"
+        activeLabel.stringValue = "On device: \(name)"
+        status.stringValue = [connection, notice].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    private func refresh() {
+        setPicker.removeAllItems()
+        for (index, item) in library.sets.enumerated() {
+            setPicker.menu?.addItem(NSMenuItem(title: item.name, action: nil, keyEquivalent: ""))
+            setPicker.item(at: index)?.representedObject = item.id
+        }
+        setPicker.selectItem(at: editingIndex)
+        follow.state = library.followApps ? .on : .off
+        refreshControls()
+        rebuildInspector()
+        refreshStatus()
+        updateMenu()
+    }
+
+    private func refreshControls() {
+        let set = library.sets[editingIndex]
+        for (button, control) in controls {
+            button.state = selected == control ? .on : .off
+            button.contentTintColor = selected == control ? .controlAccentColor : nil
+            if case .tile = control {
+                let style = set.tiles[control.key] ?? TileStyle()
+                if style.face == .clock {
+                    button.title = "Clock"
+                    button.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
+                    button.imagePosition = .imageAbove
+                    button.bezelColor = DeckColor.color(style.color)
+                    continue
+                }
+                button.title = style.label.isEmpty ? (style.symbol.isEmpty ? control.title : "") : String(style.label.prefix(16))
+                button.image = style.symbol.isEmpty ? nil : NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
+                button.imagePosition = .imageAbove
+                button.bezelColor = style.label.isEmpty && style.symbol.isEmpty ? nil : DeckColor.color(style.color)
+            }
+        }
+    }
+
+    private func field(_ value: String, action: Selector, placeholder: String = "") -> NSTextField {
+        let field = NSTextField(string: value)
+        field.placeholderString = placeholder
+        field.widthAnchor.constraint(equalToConstant: 186).isActive = true
+        field.target = self
+        field.action = action
+        field.cell?.sendsActionOnEndEditing = true
+        return field
+    }
+
+    private func picker(_ titles: [String], _ selected: Int, action: Selector) -> NSPopUpButton {
+        let picker = NSPopUpButton()
+        picker.addItems(withTitles: titles)
+        if titles.indices.contains(selected) { picker.selectItem(at: selected) }
+        picker.target = self
+        picker.action = action
+        return picker
+    }
+
+    private func rebuildInspector() {
+        for view in editPanel.arrangedSubviews {
+            editPanel.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        tileFace = nil
+        labelField = nil
+        symbolPicker = nil
+        tileColor = nil
+        lightPicker = nil
+        kindPicker = nil
+        valueField = nil
+        destinationPicker = nil
+        let set = library.sets[editingIndex]
+        let app = set.application ?? ""
+        let name = field(set.name, action: #selector(renameSet(_:)))
+        nameField = name
+        editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Name"), name]))
+        editPanel.addArrangedSubview(row([button(app.isEmpty ? "Link application…" : "Change application…", #selector(linkApp)),
+                                         button("Clear", #selector(clearLink))]))
+        if !app.isEmpty {
+            let appLabel = NSTextField(labelWithString: app)
+            appLabel.lineBreakMode = .byTruncatingMiddle
+            appLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
+            editPanel.addArrangedSubview(appLabel)
+        }
+
+        let heading = NSTextField(labelWithString: selected.title)
+        heading.font = .systemFont(ofSize: 15, weight: .semibold)
+        editPanel.addArrangedSubview(heading)
+        if case .tile = selected {
+            let style = set.tiles[selected.key] ?? TileStyle()
+            let face = picker(["Label and icon", "Analogue clock"], style.face == .clock ? 1 : 0,
+                              action: #selector(changeTileFace(_:)))
+            tileFace = face
+            editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Display"), face]))
+            let colors = picker(DeckColor.names, style.color, action: #selector(changeTileColor(_:)))
+            tileColor = colors
+            if style.face == .clock {
+                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Dial color"), colors]))
+            } else {
+                let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Display label")
+                labelField = label
+                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
+                let symbols = picker(["No icon"] + Array(Self.symbols.dropFirst()), Self.symbols.firstIndex(of: style.symbol) ?? 0,
+                                     action: #selector(changeTileSymbol(_:)))
+                symbolPicker = symbols
+                for (index, symbol) in Self.symbols.enumerated() where !symbol.isEmpty {
+                    symbols.item(at: index)?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: symbol)
+                }
+                editPanel.addArrangedSubview(row([symbols, colors]))
+            }
+        }
+        if case .button = selected {
+            let light = picker(["Off"] + DeckColor.names, set.lights[selected.key].map { $0 + 1 } ?? 0,
+                               action: #selector(changeLight(_:)))
+            lightPicker = light
+            editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Light"), light]))
+        }
+
+        let action = set.actions[selected.key] ?? DeckAction()
+        let kind = picker(ActionKind.names, action.kind.rawValue, action: #selector(changeKind(_:)))
+        kindPicker = kind
+        editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Action"), kind]))
+        switch action.kind {
+        case .shortcut:
+            let capture = ShortcutButton(title: action.shortcut?.name ?? "Record shortcut…", target: nil, action: nil)
+            capture.didRecord = { [weak self] shortcut in self?.changeShortcut(shortcut) }
+            editPanel.addArrangedSubview(row([capture, button("Allow shortcuts…", #selector(requestAccessibility))]))
+        case .openApp:
+            let label = NSTextField(labelWithString: action.value.isEmpty ? "Choose an application" : action.value)
+            label.lineBreakMode = .byTruncatingMiddle
+            label.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
+            editPanel.addArrangedSubview(row([button("Choose…", #selector(chooseActionApp)), label]))
+        case .openURL:
+            let url = field(action.value, action: #selector(changeURL(_:)), placeholder: "https://example.com")
+            valueField = url
+            editPanel.addArrangedSubview(url)
+        case .switchSet:
+            let destination = NSPopUpButton()
+            destination.menu?.addItem(NSMenuItem(title: "Choose a set", action: nil, keyEquivalent: ""))
+            for (index, item) in library.sets.enumerated() {
+                destination.menu?.addItem(NSMenuItem(title: item.name, action: nil, keyEquivalent: ""))
+                destination.item(at: index + 1)?.representedObject = item.id
+                if action.value == item.id.uuidString { destination.selectItem(at: index + 1) }
+            }
+            destination.target = self
+            destination.action = #selector(changeDestination(_:))
+            destinationPicker = destination
+            editPanel.addArrangedSubview(destination)
+        default: break
+        }
+    }
+
+    private func mutate(_ change: (inout DeckSet) -> Void, refreshInspector: Bool = true) {
+        let index = editingIndex
+        change(&library.sets[index])
+        save()
+        if library.sets[index].id == activeID { updateDisplay() }
+        if refreshInspector { refresh() }
+    }
+
+    private func editAction(_ change: (inout DeckAction) -> Void) {
+        let key = selected.key
+        mutate { set in change(&set.actions[key, default: DeckAction()]) }
+    }
+
+    @objc private func pickSet() {
+        editingID = setPicker.selectedItem?.representedObject as? UUID
+        refresh()
+    }
+
+    @objc private func pickControl(_ sender: NSButton) {
+        guard let control = controls[sender] else { return }
+        window.makeFirstResponder(nil)
+        selected = control
+        refresh()
+    }
+
+    @objc private func useEditedSet() { activateSet(library.sets[editingIndex].id) }
+    @objc private func useMenuSet(_ item: NSMenuItem) { if let id = item.representedObject as? UUID { activateSet(id) } }
+    @objc private func reconnect() { Task { await driver.connect() } }
+    @objc private func toggleFollow() { library.followApps = follow.state == .on; save(); resolveSet() }
+
+    @objc private func addSet() {
+        let set = DeckSet(name: "New Set")
+        library.sets.append(set)
+        editingID = set.id
+        save()
+        refresh()
+    }
+
+    @objc private func duplicateSet() {
+        var set = library.sets[editingIndex]
+        let originalID = set.id.uuidString
+        set.id = UUID()
+        set.name += " Copy"
+        set.application = nil
+        for key in Array(set.actions.keys) where set.actions[key]?.kind == .switchSet && set.actions[key]?.value == originalID {
+            set.actions[key]?.value = set.id.uuidString
+        }
+        library.sets.append(set)
+        editingID = set.id
+        save()
+        refresh()
+    }
+
+    @objc private func deleteSet() {
+        guard library.sets.count > 1 else { return }
+        let id = library.sets[editingIndex].id
+        let alert = NSAlert()
+        alert.messageText = "Delete “\(library.sets[editingIndex].name)”?"
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn, let index = library.sets.firstIndex(where: { $0.id == id }) else { return }
+        library.sets.remove(at: index)
+        for i in library.sets.indices {
+            library.sets[i].actions = library.sets[i].actions.filter { $0.value.kind != .switchSet || $0.value.value != id.uuidString }
+        }
+        if library.manual == id { library.manual = library.sets[0].id }
+        editingID = library.manual
+        if activeID == id { resolveSet() }
+        save()
+        refresh()
+    }
+
+    @objc private func renameSet(_ sender: NSTextField) {
+        guard sender === nameField else { return }
+        let name = sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != library.sets[editingIndex].name else {
+            sender.stringValue = library.sets[editingIndex].name
+            return
+        }
+        let trimmed = String(name.prefix(60))
+        sender.stringValue = trimmed
+        mutate({ $0.name = trimmed }, refreshInspector: false)
+        setPicker.item(at: editingIndex)?.title = trimmed
+        updateMenu()
+    }
+
+    @objc private func changeTileFace(_ sender: NSPopUpButton) {
+        guard sender === tileFace, sender.indexOfSelectedItem >= 0 else { return }
+        let key = selected.key
+        mutate { $0.tiles[key, default: TileStyle()].face = sender.indexOfSelectedItem == 1 ? .clock : nil }
+    }
+
+    @objc private func changeTileLabel(_ sender: NSTextField) {
+        guard sender === labelField else { return }
+        let key = selected.key
+        let value = String(sender.stringValue.prefix(40))
+        guard library.sets[editingIndex].tiles[key]?.label ?? "" != value else { return }
+        sender.stringValue = value
+        mutate({ $0.tiles[key, default: TileStyle()].label = value }, refreshInspector: false)
+        refreshControls()
+    }
+
+    @objc private func changeTileSymbol(_ sender: NSPopUpButton) {
+        guard sender === symbolPicker, Self.symbols.indices.contains(sender.indexOfSelectedItem) else { return }
+        let key = selected.key
+        mutate { $0.tiles[key, default: TileStyle()].symbol = Self.symbols[sender.indexOfSelectedItem] }
+    }
+
+    @objc private func changeTileColor(_ sender: NSPopUpButton) {
+        guard sender === tileColor, sender.indexOfSelectedItem >= 0 else { return }
+        let key = selected.key
+        mutate { $0.tiles[key, default: TileStyle()].color = sender.indexOfSelectedItem }
+    }
+
+    @objc private func changeLight(_ sender: NSPopUpButton) {
+        guard sender === lightPicker, sender.indexOfSelectedItem >= 0 else { return }
+        let key = selected.key
+        mutate { $0.lights[key] = sender.indexOfSelectedItem == 0 ? nil : sender.indexOfSelectedItem - 1 }
+    }
+
+    @objc private func changeKind(_ sender: NSPopUpButton) {
+        guard sender === kindPicker, let kind = ActionKind(rawValue: sender.indexOfSelectedItem) else { return }
+        editAction { $0 = DeckAction(kind: kind) }
+    }
+
+    private func changeShortcut(_ shortcut: Shortcut) { editAction { $0.shortcut = shortcut } }
+
+    @objc private func changeURL(_ sender: NSTextField) {
+        guard sender === valueField else { return }
+        let value = sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value != library.sets[editingIndex].actions[selected.key]?.value else { return }
+        if !value.isEmpty {
+            guard let url = URL(string: value), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else {
+                notice = "Enter a complete HTTP or HTTPS URL."
+                refreshStatus()
+                return
+            }
+        }
+        if notice == "Enter a complete HTTP or HTTPS URL." { notice = "" }
+        let key = selected.key
+        mutate({ $0.actions[key]?.value = value }, refreshInspector: false)
+    }
+
+    @objc private func changeDestination(_ sender: NSPopUpButton) {
+        guard sender === destinationPicker else { return }
+        editAction { $0.value = (sender.selectedItem?.representedObject as? UUID)?.uuidString ?? "" }
+    }
+
+    private func chooseApplication() -> String? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return Bundle(url: url)?.bundleIdentifier
+    }
+
+    @objc private func linkApp() {
+        guard let identifier = chooseApplication() else { return }
+        let id = library.sets[editingIndex].id
+        for i in library.sets.indices where library.sets[i].id != id && library.sets[i].application == identifier {
+            library.sets[i].application = nil
+        }
+        mutate { $0.application = identifier }
+        resolveSet()
+    }
+
+    @objc private func clearLink() {
+        mutate { $0.application = nil }
+        resolveSet()
+    }
+
+    @objc private func chooseActionApp() {
+        if let id = chooseApplication() { editAction { $0.value = id } }
+    }
+
+    @objc private func requestAccessibility() {
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+    }
+}
+
+@MainActor
+private final class ShortcutButton: NSButton {
+    var didRecord: ((Shortcut) -> Void)?
+    private var recording = false
+    private var original = ""
+
+    override func mouseDown(with event: NSEvent) { startRecording() }
+    override func performClick(_ sender: Any?) { startRecording() }
+    override var acceptsFirstResponder: Bool { true }
+
+    private func startRecording() {
+        guard !recording, window?.makeFirstResponder(self) == true else { return }
+        recording = true
+        original = title
+        title = "Press a shortcut"
+    }
+
+    override func resignFirstResponder() -> Bool {
+        if recording { title = original; recording = false }
+        return super.resignFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard recording else { super.keyDown(with: event); return }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
+        if event.keyCode == 53 && modifiers.isEmpty {
+            title = original
+            recording = false
+            return
+        }
+        let names: [UInt16: String] = [36: "Return", 48: "Tab", 49: "Space", 51: "Delete", 53: "Escape", 123: "←", 124: "→", 125: "↓", 126: "↑"]
+        let key = names[event.keyCode] ?? event.charactersIgnoringModifiers?.uppercased() ?? ""
+        let symbols = [(.control as NSEvent.ModifierFlags, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
+        let prefix = symbols.filter { modifiers.contains($0.0) }.map(\.1).joined()
+        let name = prefix + (key.isEmpty || key.unicodeScalars.allSatisfy { $0.value >= 0xf700 && $0.value <= 0xf8ff } ? "Key \(event.keyCode)" : key)
+        recording = false
+        title = name
+        didRecord?(Shortcut(code: event.keyCode, modifiers: UInt64(modifiers.rawValue), name: name))
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard recording, event.type == .keyDown else { return super.performKeyEquivalent(with: event) }
+        keyDown(with: event)
+        return true
+    }
+}
