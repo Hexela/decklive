@@ -742,7 +742,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             tileColor = colors
             let face = NSPopUpButton()
             face.addItem(withTitle: "Label and icon")
-            let appIcon = NSMenuItem(title: "Application icon", action: nil, keyEquivalent: "")
+            let appIcon = NSMenuItem(title: "App icon and name", action: nil, keyEquivalent: "")
             appIcon.tag = 1
             face.menu?.addItem(appIcon)
             if style.iconApplication != nil { face.select(appIcon) }
@@ -771,7 +771,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let name = NSTextField(labelWithString: applicationName(for: identifier))
                 name.lineBreakMode = .byTruncatingMiddle
                 name.widthAnchor.constraint(lessThanOrEqualToConstant: 145).isActive = true
-                editPanel.addArrangedSubview(row([button("Choose icon app…", #selector(chooseIconApp)), name]))
+                editPanel.addArrangedSubview(row([button("Choose display app…", #selector(chooseIconApp)), name]))
                 let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Optional label")
                 labelField = label
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
@@ -967,16 +967,12 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func chooseIconApp() {
-        guard let identifier = chooseApplication() else {
+        guard let application = chooseApplication() else {
             rebuildInspector()
             return
         }
         let key = selected.key
-        mutate {
-            $0.tiles[key, default: TileStyle()].face = nil
-            $0.tiles[key, default: TileStyle()].packTile = nil
-            $0.tiles[key, default: TileStyle()].iconApplication = identifier
-        }
+        mutate { $0.tiles[key, default: TileStyle()].showApplication(application.identifier, name: application.name) }
     }
 
     @objc private func manageTilePacks() {
@@ -1158,16 +1154,19 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         editAction { $0.value = (sender.selectedItem?.representedObject as? UUID)?.uuidString ?? "" }
     }
 
-    private func chooseApplication() -> String? {
+    private func chooseApplication() -> (identifier: String, name: String)? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.applicationBundle]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        return Bundle(url: url)?.bundleIdentifier
+        guard panel.runModal() == .OK, let url = panel.url,
+              let identifier = Bundle(url: url)?.bundleIdentifier else { return nil }
+        let displayName = FileManager.default.displayName(atPath: url.path)
+        let name = displayName.lowercased().hasSuffix(".app") ? String(displayName.dropLast(4)) : displayName
+        return (identifier, name)
     }
 
     @objc private func linkApp() {
-        guard let identifier = chooseApplication() else { return }
+        guard let identifier = chooseApplication()?.identifier else { return }
         let id = library.sets[editingIndex].id
         for i in library.sets.indices where library.sets[i].id != id && library.sets[i].application == identifier {
             library.sets[i].application = nil
@@ -1182,7 +1181,9 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func chooseActionApp() {
-        if let id = chooseApplication() { editAction { $0.value = id } }
+        guard let application = chooseApplication() else { return }
+        let control = selected
+        mutate { $0.assignApplication(application.identifier, name: application.name, to: control) }
     }
 
     @objc private func requestAccessibility() {

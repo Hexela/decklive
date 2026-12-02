@@ -9,6 +9,13 @@ struct TileStyle: Codable, Hashable {
     var packTile: String?
     var iconApplication: String?
 
+    mutating func showApplication(_ identifier: String, name: String) {
+        face = nil
+        packTile = nil
+        iconApplication = identifier
+        label = String(name.prefix(40))
+    }
+
     var tileReference: String? {
         packTile ?? face.map { "\(TilePack.builtInID)/\($0.rawValue)" }
     }
@@ -53,6 +60,17 @@ struct DeckSet: Codable {
     var tiles: [String: TileStyle] = [:]
     var lights: [String: Int] = [:]
     var actions: [String: DeckAction] = [:]
+
+    mutating func assignApplication(_ identifier: String, name: String, to control: Control) {
+        let key = control.key
+        actions[key] = DeckAction(kind: .openApp, value: identifier)
+        guard case .tile = control else { return }
+        var style = tiles[key] ?? TileStyle()
+        guard style.tileReference == nil, style.iconApplication == nil,
+              style.symbol.isEmpty, style.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        style.showApplication(identifier, name: name)
+        tiles[key] = style
+    }
 }
 
 struct ProfileLibrary: Codable {
