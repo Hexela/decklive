@@ -138,12 +138,12 @@ struct ProfileLibrary: Codable {
 
 @MainActor
 enum TileRenderer {
-    static func render(_ style: TileStyle, appIcon: NSImage? = nil, weather: WeatherTile? = nil, moon: MoonPhase? = nil, liveText: String? = nil, solar: SolarTile? = nil, at date: Date = .now) -> [UInt8] {
+    static func render(_ style: TileStyle, appIcon: NSImage? = nil, weather: WeatherTile? = nil, moon: MoonPhase? = nil, liveText: String? = nil, solar: SolarTile? = nil, calendar: CalendarTile? = nil, at date: Date = .now) -> [UInt8] {
         let size = 90
         let blank = [UInt8](repeating: 0, count: size * size * 2)
         let label = String(style.label.prefix(40))
         let symbol = style.symbol.isEmpty ? nil : NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
-        guard style.face == .solar || style.face == .date || liveText != nil || moon != nil || weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
+        guard calendar != nil || style.face == .solar || style.face == .date || liveText != nil || moon != nil || weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
         guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
               let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return blank }
@@ -152,7 +152,9 @@ enum TileRenderer {
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSColor.black.setFill()
         NSRect(x: 0, y: 0, width: size, height: size).fill()
-        if let moon {
+        if let calendar {
+            drawCalendar(calendar)
+        } else if let moon {
             drawMoon(moon)
         } else if let weather {
             drawWeather(weather, rainfall: style.face == .rainfall)
@@ -212,6 +214,27 @@ enum TileRenderer {
             result[2 * i + 1] = UInt8(pixel >> 8)
         }
         return result
+    }
+
+    private static func drawCalendar(_ tile: CalendarTile) {
+        let face = NSBezierPath(roundedRect: NSRect(x: 2, y: 2, width: 86, height: 86), xRadius: 12, yRadius: 12)
+        NSColor(srgbRed: 0.17, green: 0.13, blue: 0.34, alpha: 1).setFill()
+        face.fill()
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        func draw(_ text: String, y: CGFloat, height: CGFloat, size: CGFloat, color: NSColor) {
+            (text as NSString).draw(with: NSRect(x: 6, y: y, width: 78, height: height),
+                                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                    attributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold),
+                                                 .foregroundColor: color, .paragraphStyle: paragraph])
+        }
+        let caption = NSColor(srgbRed: 0.88, green: 0.82, blue: 1, alpha: 1)
+        draw(tile.heading, y: 66, height: 17, size: 12, color: caption)
+        paragraph.lineBreakMode = .byWordWrapping
+        draw(tile.title, y: 22, height: 42, size: 14, color: .white)
+        paragraph.lineBreakMode = .byTruncatingTail
+        if let detail = tile.detail { draw(detail, y: 5, height: 17, size: 12, color: caption) }
     }
 
     private static func drawSolar(_ solar: SolarTile?) {

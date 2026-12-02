@@ -1,4 +1,5 @@
 import AppKit
+import EventKit
 import ApplicationServices
 import CoreGraphics
 import UniformTypeIdentifiers
@@ -21,6 +22,16 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var revision: UInt64 = 0
     private var displayTimer: Timer?
     private var dateTimer: Timer?
+    private lazy var calendarStore: EKEventStore = {
+        let store = EKEventStore()
+        NotificationCenter.default.addObserver(self, selector: #selector(calendarStoreChanged),
+                                               name: .EKEventStoreChanged, object: nil)
+        return store
+    }()
+    private var calendarSnapshot: (tile: CalendarTile, refreshAt: Date)?
+    private var calendarPixels: (tile: CalendarTile, pixels: [UInt8])?
+    private var calendarInspectorAccess: Bool?
+    private var requestingCalendarAccess = false
     private var solarDay: (day: Date, location: WeatherLocation, results: SolarDay)?
     private var solarPixels: (minute: Int, pixels: [UInt8])?
     private var datePixels: (day: Date, pixels: [UInt8])?
@@ -155,6 +166,13 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Task { await driver.connect() }
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if let calendarInspectorAccess, calendarInspectorAccess != hasCalendarAccess {
+            rebuildInspector()
+            invalidateCalendar()
+        }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         displayTimer?.invalidate()
         displayTimer = nil
@@ -241,6 +259,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if advanceRevision { revision &+= 1 }
         let date = Date.now
         if lightsOff {
+            clearCalendar()
             updateDisplayTimer(interval: 0)
             updateDateTimer(next: nil)
             updateLiveValues(for: [], at: date)
@@ -262,7 +281,10 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { animatedRain = false }
         let moon = visibleFaces.contains(.moon) ? MoonPhase(at: date) : nil
         let day = visibleFaces.contains(.date) ? Calendar.autoupdatingCurrent.dateInterval(of: .day, for: date) : nil
-        updateDateTimer(next: connected ? day?.end : nil)
+        let calendar = visibleFaces.contains(.calendar) && connected ? nextCalendarTile(at: date) : nil
+        if calendar == nil { clearCalendar() }
+        let deadline = [day?.end, calendarSnapshot?.refreshAt].compactMap { $0 }.min()
+        updateDateTimer(next: connected ? deadline : nil)
         let interval: TimeInterval
         if visibleFaces.contains(.clock) || animatedRain { interval = 1 }
         else if !feeds.isEmpty { interval = 5 }
@@ -305,6 +327,13 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             if style.face == .solar, bundleID == nil, let location = library.weatherLocation {
                 return renderSolar(style, at: date, location: location)
+            }
+            if style.face == .calendar, bundleID == nil {
+                let tile = calendar ?? .permission
+                if let cached = calendarPixels, cached.tile == tile { return cached.pixels }
+                let pixels = TileRenderer.render(style, calendar: tile)
+                calendarPixels = (tile, pixels)
+                return pixels
             }
             if style.face == .date, bundleID == nil, let day {
                 if let cached = datePixels, cached.day == day.start { return cached.pixels }
@@ -471,11 +500,16 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         dateTimer?.invalidate()
         dateTimer = nil
         guard let next else { return }
-        let timer = Timer(fireAt: next, interval: 0, target: self, selector: #selector(dateSettingsChanged),
+        let timer = Timer(fireAt: next, interval: 0, target: self, selector: #selector(displayDeadlineReached),
                           userInfo: nil, repeats: false)
         timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
         dateTimer = timer
+    }
+
+    @objc private func displayDeadlineReached() {
+        updateDateTimer(next: nil)
+        if connected { updateDisplay(advanceRevision: false) }
     }
 
     @objc nonisolated private func systemDateChanged() {
@@ -486,11 +520,68 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         datePixels = nil
         solarDay = nil
         solarPixels = nil
+        clearCalendar()
         updateDateTimer(next: nil)
         if connected { updateDisplay(advanceRevision: false) }
     }
 
     @objc private func tickDisplay() { updateDisplay(advanceRevision: false) }
+
+    private var hasCalendarAccess: Bool {
+        EKEventStore.authorizationStatus(for: .event) == .fullAccess
+    }
+
+    private func nextCalendarTile(at now: Date) -> CalendarTile {
+        let retry = now.addingTimeInterval(300)
+        guard hasCalendarAccess else {
+            if let snapshot = calendarSnapshot, snapshot.tile == .permission, snapshot.refreshAt > now {
+                return snapshot.tile
+            }
+            calendarSnapshot = (.permission, retry)
+            return .permission
+        }
+        if let snapshot = calendarSnapshot, snapshot.tile != .permission, snapshot.refreshAt > now {
+            return snapshot.tile
+        }
+        let event = CalendarTile.nextEvent(in: calendarStore, after: now)
+        let tile = event.flatMap { CalendarTile(event: $0, now: now) } ?? .empty
+        let midnight = Calendar.autoupdatingCurrent.dateInterval(of: .day, for: now)?.end
+        let refreshAt = min(event?.startDate ?? retry, midnight ?? retry, retry)
+        calendarSnapshot = (tile, refreshAt)
+        return tile
+    }
+
+    private func clearCalendar() {
+        calendarSnapshot = nil
+        calendarPixels = nil
+    }
+
+    private func invalidateCalendar() {
+        clearCalendar()
+        if connected { updateDisplay(advanceRevision: false) }
+    }
+
+    @objc nonisolated private func calendarStoreChanged() {
+        DispatchQueue.main.async { [weak self] in self?.invalidateCalendar() }
+    }
+
+    @objc private func allowCalendarAccess() {
+        guard !requestingCalendarAccess else { return }
+        guard Bundle.main.object(forInfoDictionaryKey: "NSCalendarsFullAccessUsageDescription") != nil else {
+            notice = "Open the packaged DeckLive app to request Calendar access."
+            refreshStatus()
+            return
+        }
+        requestingCalendarAccess = true
+        calendarStore.requestFullAccessToEvents { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.requestingCalendarAccess = false
+                self.rebuildInspector()
+                self.invalidateCalendar()
+            }
+        }
+    }
 
     private func updateWeather(needed: Bool, at date: Date) {
         guard needed, let location = library.weatherLocation else {
@@ -519,6 +610,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             connected = isConnected
             if isConnected { updateDisplay(advanceRevision: false) }
             else {
+                clearCalendar()
                 updateDisplayTimer(interval: 0)
                 updateDateTimer(next: nil)
                 updateLiveValues(for: [], at: .now)
@@ -962,6 +1054,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         kindPicker = nil
         valueField = nil
         destinationPicker = nil
+        calendarInspectorAccess = nil
         let set = library.sets[editingIndex]
         let app = set.application ?? ""
         let name = field(set.name, action: #selector(renameSet(_:)))
@@ -1029,6 +1122,19 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 editPanel.addArrangedSubview(button("Weather location…", #selector(chooseWeatherLocation)))
             } else if kind == .solar {
                 editPanel.addArrangedSubview(button("Location…", #selector(chooseWeatherLocation)))
+            } else if kind == .calendar {
+                calendarInspectorAccess = hasCalendarAccess
+                switch EKEventStore.authorizationStatus(for: .event) {
+                case .fullAccess:
+                    break
+                case .notDetermined, .writeOnly:
+                    editPanel.addArrangedSubview(button("Allow Calendar Access…", #selector(allowCalendarAccess)))
+                default:
+                    let help = NSTextField(wrappingLabelWithString: "Allow DeckLive in System Settings → Privacy & Security → Calendars.")
+                    help.textColor = .secondaryLabelColor
+                    help.widthAnchor.constraint(lessThanOrEqualToConstant: 250).isActive = true
+                    editPanel.addArrangedSubview(help)
+                }
             } else if kind == .clock {
                 editPanel.addArrangedSubview(labeled("Dial color", colors))
             } else if style.tileReference == nil {

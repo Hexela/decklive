@@ -2,7 +2,7 @@ import AppKit
 import Darwin
 
 enum TileKind: String, Codable {
-    case label, liveText, clock, rainfall, temperature, moon, date, solar
+    case label, liveText, clock, rainfall, temperature, moon, date, solar, calendar
 
     var isWeather: Bool { self == .rainfall || self == .temperature }
 }

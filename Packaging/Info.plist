@@ -10,6 +10,7 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>DeckLive reads Calendar to show the next event’s title and start time on your Loupedeck.</string>
     <key>UTExportedTypeDeclarations</key>
     <array>
         <dict>
