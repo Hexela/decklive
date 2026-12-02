@@ -25,6 +25,7 @@ enum Control: Hashable, Sendable {
 }
 
 struct LiveSWire {
+    static let maximumBrightness: UInt8 = 10
     static let display: [UInt8] = [0, 0x4d]
     static let buttons: [UInt8] = [7, 8, 9, 10]
     static let dials: [UInt8] = [1, 2]

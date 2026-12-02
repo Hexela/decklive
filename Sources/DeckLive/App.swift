@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import UniformTypeIdentifiers
 
 @main
@@ -35,12 +36,22 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var nextLiveRead = Date.distantPast
     private var livePixels: [String: (value: String, pixels: [UInt8])] = [:]
     private var connected = false
+    private var displaySleepTimer: Timer?
+    private var mainDisplayAsleep = false
+    private var manualLightsOff = false
+    private var keepLightsOnDuringSleep = false
+
+    private var lightsOff: Bool {
+        library.brightness == 0 || manualLightsOff || (library.lightsFollowMainDisplay == true && mainDisplayAsleep && !keepLightsOnDuringSleep)
+    }
     private var tileCache: [TileStyle: [UInt8]] = [:]
     private var connection = "Looking for Live S…"
     private var notice = ""
     private let setPicker = NSPopUpButton()
     private let status = NSTextField(labelWithString: "")
     private let activeLabel = NSTextField(labelWithString: "")
+    private let brightnessSlider = NSSlider()
+    private let brightnessValue = NSTextField(labelWithString: "")
     private let editPanel = NSStackView()
     private let follow = NSButton(checkboxWithTitle: "Follow active app", target: nil, action: nil)
     private var controls: [NSButton: Control] = [:]
@@ -105,6 +116,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if frontApp == Bundle.main.bundleIdentifier { frontApp = nil }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
                                                           name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        setUpDisplaySleepTracking()
         resolveSet()
         let center = NotificationCenter.default
         for name in [NSLocale.currentLocaleDidChangeNotification, .NSSystemTimeZoneDidChange, .NSCalendarDayChanged] {
@@ -120,6 +132,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         displayTimer?.invalidate()
         displayTimer = nil
         updateDateTimer(next: nil)
+        displaySleepTimer?.invalidate()
         weatherTask?.cancel()
         pendingDisplay?.cancel()
         Task {
@@ -198,9 +211,18 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func updateDisplay(advanceRevision: Bool = true) {
         guard let set = library.sets.first(where: { $0.id == activeID }) else { return }
+        if advanceRevision { revision &+= 1 }
+        let date = Date.now
+        if lightsOff {
+            updateDisplayTimer(interval: 0)
+            updateDateTimer(next: nil)
+            updateLiveValues(for: [], at: date)
+            updateWeather(needed: false, at: date)
+            sendAppearance(.blackout)
+            return
+        }
         let references = set.tiles.values.compactMap(\.tileReference)
         let visibleFaces = Set(references.compactMap { tileCatalog[$0]?.kind })
-        let date = Date.now
         let feeds = Set(references.filter { tileCatalog[$0]?.kind == .liveText })
         updateLiveValues(for: connected ? feeds : [], at: date)
         let needsWeather = visibleFaces.contains(where: \.isWeather)
@@ -221,8 +243,6 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else if visibleFaces.contains(.solar) && library.weatherLocation != nil { interval = 60 }
         else { interval = moon == nil ? 0 : 900 }
         updateDisplayTimer(interval: connected ? interval : 0)
-        if advanceRevision { revision &+= 1 }
-        let version = revision
         var clockPixels: [Int: [UInt8]] = [:]
         let tiles = (0..<15).map { index in
             let key = Control.tile(index).key
@@ -287,14 +307,106 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return pixels
         }
         let lights = (0..<4).map { index in
-            set.lights[Control.button(index).key].map(DeckColor.rgb) ?? [0, 0, 0]
+            set.lights[Control.button(index).key].map { DeckColor.rgb($0, brightness: library.brightness) } ?? [0, 0, 0]
         }
-        let appearance = DeckAppearance(tiles: tiles, lights: lights)
+        sendAppearance(DeckAppearance(tiles: tiles, lights: lights, brightness: library.brightness))
+    }
+
+    private func sendAppearance(_ appearance: DeckAppearance) {
+        let version = revision
         pendingDisplay?.cancel()
         pendingDisplay = Task {
             guard !Task.isCancelled else { return }
             await driver.show(appearance, revision: version)
         }
+    }
+
+    private func setUpDisplaySleepTracking() {
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification] {
+            workspace.addObserver(self, selector: #selector(screenPowerChanged(_:)), name: name, object: nil)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(checkMainDisplay),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        updateDisplaySleepTimer()
+    }
+
+    private func updateDisplaySleepTimer() {
+        displaySleepTimer?.invalidate()
+        displaySleepTimer = nil
+        guard library.lightsFollowMainDisplay == true else { return }
+        let timer = Timer(timeInterval: 5, target: self, selector: #selector(checkMainDisplay), userInfo: nil, repeats: true)
+        timer.tolerance = 1
+        RunLoop.main.add(timer, forMode: .common)
+        displaySleepTimer = timer
+        checkMainDisplay()
+    }
+
+    @objc nonisolated private func screenPowerChanged(_ notification: Notification) {
+        let asleep = notification.name == NSWorkspace.screensDidSleepNotification
+        DispatchQueue.main.async { [weak self] in self?.setMainDisplayAsleep(asleep) }
+    }
+
+    @objc private func checkMainDisplay() {
+        guard library.lightsFollowMainDisplay == true else { return }
+        setMainDisplayAsleep(CGDisplayIsAsleep(CGMainDisplayID()) != 0)
+    }
+
+    private func setMainDisplayAsleep(_ asleep: Bool) {
+        guard mainDisplayAsleep != asleep else { return }
+        let wasOff = lightsOff
+        mainDisplayAsleep = asleep
+        keepLightsOnDuringSleep = false
+        if lightsOff != wasOff {
+            updateDisplay()
+            updateMenu()
+            refreshStatus()
+        }
+    }
+
+    @objc private func toggleDeckLights() {
+        if lightsOff {
+            if library.brightness == 0 {
+                library.restoreBrightness()
+                save()
+            }
+            manualLightsOff = false
+            keepLightsOnDuringSleep = mainDisplayAsleep
+        } else {
+            manualLightsOff = true
+            keepLightsOnDuringSleep = false
+        }
+        updateDisplay()
+        updateMenu()
+        refreshStatus()
+    }
+
+    @objc private func changeBrightness(_ slider: NSSlider) {
+        let level = UInt8(clamping: slider.integerValue)
+        guard library.brightness != level || (lightsOff && level > 0) else { return }
+        if library.brightness != level {
+            library.setBrightness(level)
+            save()
+        }
+        manualLightsOff = false
+        if level > 0 && mainDisplayAsleep { keepLightsOnDuringSleep = true }
+        updateDisplay()
+        updateMenu()
+        refreshStatus()
+    }
+
+    @objc private func toggleFollowDisplaySleep() {
+        let previous = library.lightsFollowMainDisplay
+        library.lightsFollowMainDisplay = previous != true
+        guard save() else {
+            library.lightsFollowMainDisplay = previous
+            return
+        }
+        keepLightsOnDuringSleep = false
+        updateDisplaySleepTimer()
+        updateDisplay()
+        updateMenu()
+        refreshStatus()
     }
 
     private func renderSolar(_ style: TileStyle, at date: Date, location: WeatherLocation) -> [UInt8] {
@@ -460,7 +572,19 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                      button("Duplicate", #selector(duplicateSet)), button("Delete…", #selector(deleteSet)),
                                      button("Activate", #selector(useEditedSet)), follow]))
         activeLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        root.addArrangedSubview(row([activeLabel, button("Tile Packs…", #selector(manageTilePacks))], spacing: 16))
+        brightnessSlider.minValue = 0
+        brightnessSlider.maxValue = Double(LiveSWire.maximumBrightness)
+        brightnessSlider.numberOfTickMarks = Int(LiveSWire.maximumBrightness) + 1
+        brightnessSlider.allowsTickMarkValuesOnly = true
+        brightnessSlider.isContinuous = true
+        brightnessSlider.target = self
+        brightnessSlider.action = #selector(changeBrightness(_:))
+        brightnessSlider.setAccessibilityLabel("Deck brightness")
+        brightnessSlider.widthAnchor.constraint(equalToConstant: 155).isActive = true
+        brightnessValue.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        brightnessValue.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        root.addArrangedSubview(row([activeLabel, button("Tile Packs…", #selector(manageTilePacks)),
+                                     NSTextField(labelWithString: "Brightness"), brightnessSlider, brightnessValue], spacing: 12))
 
         editPanel.orientation = .vertical
         editPanel.alignment = .leading
@@ -594,6 +718,10 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         _ = add("Tile Packs…", #selector(manageTilePacks))
         _ = add("Reconnect Device", #selector(reconnect))
         menu.addItem(.separator())
+        _ = add(lightsOff ? "Turn Deck Lights On" : "Turn Deck Lights Off", #selector(toggleDeckLights))
+        add("Turn Off Deck Lights When Main Display Sleeps", #selector(toggleFollowDisplaySleep)).state =
+            library.lightsFollowMainDisplay == true ? .on : .off
+        menu.addItem(.separator())
         for set in library.sets {
             add(set.name, #selector(useMenuSet(_:)), id: set.id).state = set.id == activeID ? .on : .off
         }
@@ -617,6 +745,9 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard window != nil else { return }
         let name = library.sets.first { $0.id == activeID }?.name ?? "—"
         activeLabel.stringValue = "On device: \(name)"
+        let level = lightsOff ? 0 : library.brightness
+        brightnessSlider.integerValue = Int(level)
+        brightnessValue.stringValue = level == 0 ? "Off" : "\(level)/\(LiveSWire.maximumBrightness)"
         status.stringValue = [connection, notice].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 

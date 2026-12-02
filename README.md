@@ -57,3 +57,7 @@ Choose **Display → Date** on a touch key to show the weekday, day of the month
 ## Sunrise & sunset tile
 
 Choose **Display → Sunrise & sunset** on a touch key. The tile marks the current solar elevation relative to the horizon and shows estimated sunrise and sunset times for today. It shares the saved weather coordinates, which you can change from **Location…**, and shows times in your Mac’s time zone. The solar calculation runs offline and shows a dash when no rise or set occurs that day. See the [NOAA solar position equations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF).
+
+## Deck lights
+
+Use the editor’s **Brightness** slider to set the screen and button LEDs anywhere from **Off** to maximum. Right-click the DeckLive menu bar icon and choose **Turn Deck Lights Off** or **Turn Deck Lights On** to restore the last nonzero brightness. Enable **Turn Off Deck Lights When Main Display Sleeps** to darken the touch screen and button LEDs when macOS puts the main display to sleep. The current set lights up again when the display wakes, unless you turned the lights off manually. Manual lights-off lasts until you turn the lights on or quit DeckLive.

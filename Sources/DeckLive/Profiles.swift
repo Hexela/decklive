@@ -26,7 +26,11 @@ enum DeckColor: Int, CaseIterable {
     static let names = ["Graphite", "Blue", "Green", "Purple", "Red", "Amber"]
     static let values: [[UInt8]] = [[28, 34, 43], [22, 76, 143], [16, 106, 76], [96, 55, 144], [145, 42, 57], [135, 82, 19]]
 
-    static func rgb(_ index: Int) -> [UInt8] { values[Self(rawValue: index)?.rawValue ?? 0] }
+    static func rgb(_ index: Int, brightness: UInt8 = LiveSWire.maximumBrightness) -> [UInt8] {
+        let channels = values[Self(rawValue: index)?.rawValue ?? 0]
+        let maximum = Double(LiveSWire.maximumBrightness)
+        return channels.map { UInt8((Double($0) * Double(min(brightness, LiveSWire.maximumBrightness)) / maximum).rounded()) }
+    }
 
     static func color(_ index: Int) -> NSColor {
         let rgb = rgb(index)
@@ -77,6 +81,20 @@ struct ProfileLibrary: Codable {
     var sets: [DeckSet]
     var manual: UUID
     var followApps = true
+    var lightsFollowMainDisplay: Bool?
+    var deckBrightness: UInt8?
+    var lastLitBrightness: UInt8?
+
+    var brightness: UInt8 { min(deckBrightness ?? LiveSWire.maximumBrightness, LiveSWire.maximumBrightness) }
+
+    mutating func setBrightness(_ level: UInt8) {
+        deckBrightness = min(level, LiveSWire.maximumBrightness)
+        if brightness > 0 { lastLitBrightness = brightness }
+    }
+
+    mutating func restoreBrightness() {
+        if brightness == 0 { setBrightness(max(1, lastLitBrightness ?? LiveSWire.maximumBrightness)) }
+    }
     var weatherLocation: WeatherLocation?
     var installedPacks: [TilePack]?
     var independentTileDisplays: Bool? = true

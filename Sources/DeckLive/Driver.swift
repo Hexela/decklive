@@ -7,6 +7,13 @@ import IOKit.serial
 struct DeckAppearance: Equatable, Sendable {
     var tiles: [[UInt8]]
     var lights: [[UInt8]]
+    var brightness: UInt8 = LiveSWire.maximumBrightness
+
+    static let blackout = Self(
+        tiles: Array(repeating: Array(repeating: 0, count: 90 * 90 * 2), count: 15),
+        lights: Array(repeating: [0, 0, 0], count: 4),
+        brightness: 0
+    )
 }
 
 enum DriverEvent: Sendable {
@@ -223,12 +230,21 @@ actor LiveSDriver {
         writingRevision = revision
         writing = desired
         var update: [(UInt8, [UInt8])] = []
-        for index in desired.tiles.indices where desired.tiles[index] != applied?.tiles[index] {
-            update.append((0x10, LiveSWire.region(index, pixels: desired.tiles[index])))
+        let brightnessChanged = desired.brightness != applied?.brightness
+        if brightnessChanged && desired.brightness == 0 {
+            update.append((0x09, [0]))
         }
-        if !update.isEmpty { update.append((0x0f, LiveSWire.display)) }
         for index in desired.lights.indices where desired.lights[index] != applied?.lights[index] {
             update.append((0x02, [LiveSWire.buttons[index]] + desired.lights[index]))
+        }
+        var hasNewPixels = false
+        for index in desired.tiles.indices where desired.tiles[index] != applied?.tiles[index] {
+            update.append((0x10, LiveSWire.region(index, pixels: desired.tiles[index])))
+            hasNewPixels = true
+        }
+        if hasNewPixels { update.append((0x0f, LiveSWire.display)) }
+        if brightnessChanged && desired.brightness > 0 {
+            update.append((0x09, [desired.brightness]))
         }
         commands = update[...]
         sendNext()
