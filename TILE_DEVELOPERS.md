@@ -6,7 +6,7 @@ A tile pack is one UTF-8 JSON file ending in `.decklivetiles`. It defines displa
 
 1. Start with [Studio.decklivetiles](Examples/Studio.decklivetiles). Set the pack ID to a reverse-DNS identifier you control and give each tile a permanent ID.
 2. Open **Tile Packs… → Install…** in DeckLive and select your file. DeckLive copies the definitions into its settings, so you can move or delete the downloaded file afterwards.
-3. Select a touch key and choose your tile in **Display**. Choose a key action separately. For example, set **Action → Open application** to launch your app. A configured app launch takes over that tile’s display with the app icon.
+3. Select a touch key and choose your tile in **Display**. Choose a key action separately. For example, set **Action → Open application** to launch your app. The assigned tile stays visible when you change its action.
 4. To update a pack, install the new file and confirm **Replace**. Keep the pack and tile IDs unchanged to preserve assignments. To remove it, choose the pack in **Tile Packs… → Uninstall…**. Assigned tiles show a placeholder. Choose another display to replace the assignment, or reinstall the same IDs to restore it.
 
 ## Manifest fields

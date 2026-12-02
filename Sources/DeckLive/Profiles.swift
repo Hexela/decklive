@@ -7,6 +7,7 @@ struct TileStyle: Codable, Hashable {
     var color = 0
     var face: TileKind?
     var packTile: String?
+    var iconApplication: String?
 
     var tileReference: String? {
         packTile ?? face.map { "\(TilePack.builtInID)/\($0.rawValue)" }
@@ -60,10 +61,27 @@ struct ProfileLibrary: Codable {
     var followApps = true
     var weatherLocation: WeatherLocation?
     var installedPacks: [TilePack]?
+    var independentTileDisplays: Bool? = true
+
+    mutating func migrateTileDisplays() {
+        guard independentTileDisplays != true else { return }
+        for i in sets.indices {
+            for index in 0..<15 {
+                let key = Control.tile(index).key
+                guard let identifier = sets[i].actions[key]?.launchBundleID else { continue }
+                var style = sets[i].tiles[key] ?? TileStyle()
+                // Retain existing launcher icons unless the key already has a dedicated tile.
+                guard style.tileReference == nil, style.iconApplication == nil else { continue }
+                style.iconApplication = identifier
+                sets[i].tiles[key] = style
+            }
+        }
+        independentTileDisplays = true
+    }
 
     static func initial() -> Self {
         var first = DeckSet(name: "General")
-        first.tiles[Control.tile(0).key] = TileStyle(label: "Finder", symbol: "folder", color: 1)
+        first.tiles[Control.tile(0).key] = TileStyle(label: "Finder", symbol: "folder", color: 1, iconApplication: "com.apple.finder")
         first.actions[Control.tile(0).key] = DeckAction(kind: .openApp, value: "com.apple.finder")
         first.tiles[Control.tile(4).key] = TileStyle(label: "Next set", symbol: "arrow.right", color: 3)
         first.actions[Control.tile(4).key] = DeckAction(kind: .nextSet)

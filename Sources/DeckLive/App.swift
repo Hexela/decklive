@@ -33,12 +33,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var nextLiveRead = Date.distantPast
     private var livePixels: [String: (value: String, pixels: [UInt8])] = [:]
     private var connected = false
-    private struct TileCacheKey: Hashable {
-        let style: TileStyle
-        let bundleID: String?
-    }
-
-    private var tileCache: [TileCacheKey: [UInt8]] = [:]
+    private var tileCache: [TileStyle: [UInt8]] = [:]
     private var connection = "Looking for Live S…"
     private var notice = ""
     private let setPicker = NSPopUpButton()
@@ -81,6 +76,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let saved = try JSONDecoder().decode(ProfileLibrary.self, from: Data(contentsOf: url))
                 if saved.sets.isEmpty || Set(saved.sets.map(\.id)).count != saved.sets.count { throw CocoaError(.fileReadCorruptFile) }
                 library = saved
+                library.migrateTileDisplays()
                 if !library.sets.contains(where: { $0.id == library.manual }) { library.manual = library.sets[0].id }
             }
         } catch {
@@ -200,9 +196,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func updateDisplay(advanceRevision: Bool = true) {
         guard let set = library.sets.first(where: { $0.id == activeID }) else { return }
-        let references = set.tiles.compactMap { key, style in
-            set.actions[key]?.launchBundleID == nil ? style.tileReference : nil
-        }
+        let references = set.tiles.values.compactMap(\.tileReference)
         let visibleFaces = Set(references.compactMap { tileCatalog[$0]?.kind })
         let date = Date.now
         let feeds = Set(references.filter { tileCatalog[$0]?.kind == .liveText })
@@ -230,7 +224,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let tiles = (0..<15).map { index in
             let key = Control.tile(index).key
             var style = set.tiles[key] ?? TileStyle()
-            let bundleID = set.actions[key]?.launchBundleID
+            let bundleID = style.iconApplication
             if bundleID == nil, let reference = style.tileReference {
                 if let definition = tileCatalog[reference] {
                     style.face = definition.kind
@@ -279,12 +273,11 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 weatherPixels[face] = (presentation, pixels)
                 return pixels
             }
-            let keyForCache = TileCacheKey(style: style, bundleID: bundleID)
-            if let cached = tileCache[keyForCache] { return cached }
+            if let cached = tileCache[style] { return cached }
             if tileCache.count >= 45 { tileCache.removeAll(keepingCapacity: true) }
             let icon = bundleID.map { applicationIcon(for: $0) }
             let pixels = TileRenderer.render(style, appIcon: icon)
-            tileCache[keyForCache] = pixels
+            tileCache[style] = pixels
             return pixels
         }
         let lights = (0..<4).map { index in
@@ -637,7 +630,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             if case .tile(let index) = control {
                 let style = set.tiles[control.key] ?? TileStyle()
-                if let bundleID = set.actions[control.key]?.launchBundleID {
+                if let bundleID = style.iconApplication {
                     let icon = applicationIcon(for: bundleID)
                     let preview = icon.copy() as? NSImage ?? icon
                     let label = style.label
@@ -721,52 +714,57 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let style = set.tiles[selected.key] ?? TileStyle()
             let colors = picker(DeckColor.names, style.color, action: #selector(changeTileColor(_:)))
             tileColor = colors
-            if action.launchBundleID != nil {
-                editPanel.addArrangedSubview(NSTextField(labelWithString: "Display: Application icon"))
+            let face = NSPopUpButton()
+            face.addItem(withTitle: "Label and icon")
+            let appIcon = NSMenuItem(title: "Application icon", action: nil, keyEquivalent: "")
+            appIcon.tag = 1
+            face.menu?.addItem(appIcon)
+            if style.iconApplication != nil { face.select(appIcon) }
+            for pack in availableTilePacks {
+                for definition in pack.tiles {
+                    let title = pack.id == TilePack.builtInID ? definition.name : "\(definition.name) — \(pack.name)"
+                    let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                    item.representedObject = pack.reference(for: definition)
+                    face.menu?.addItem(item)
+                    if pack.reference(for: definition) == style.tileReference { face.select(item) }
+                }
+            }
+            if let reference = style.tileReference, tileCatalog[reference] == nil {
+                let missing = NSMenuItem(title: "Tile pack unavailable", action: nil, keyEquivalent: "")
+                missing.representedObject = reference
+                face.menu?.addItem(missing)
+                face.select(missing)
+            }
+            face.target = self
+            face.action = #selector(changeTileFace(_:))
+            face.widthAnchor.constraint(lessThanOrEqualToConstant: 280).isActive = true
+            tileFace = face
+            editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Display"), face]))
+            let kind = style.tileReference.flatMap { tileCatalog[$0]?.kind }
+            if let identifier = style.iconApplication {
+                let name = NSTextField(labelWithString: applicationName(for: identifier))
+                name.lineBreakMode = .byTruncatingMiddle
+                name.widthAnchor.constraint(lessThanOrEqualToConstant: 145).isActive = true
+                editPanel.addArrangedSubview(row([button("Choose icon app…", #selector(chooseIconApp)), name]))
                 let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Optional label")
                 labelField = label
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Background"), colors]))
-            } else {
-                let face = NSPopUpButton()
-                face.addItem(withTitle: "Label and icon")
-                for pack in availableTilePacks {
-                    for definition in pack.tiles {
-                        let title = pack.id == TilePack.builtInID ? definition.name : "\(definition.name) — \(pack.name)"
-                        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                        item.representedObject = pack.reference(for: definition)
-                        face.menu?.addItem(item)
-                        if pack.reference(for: definition) == style.tileReference { face.select(item) }
-                    }
+            } else if kind?.isWeather == true {
+                editPanel.addArrangedSubview(button("Weather location…", #selector(chooseWeatherLocation)))
+            } else if kind == .clock {
+                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Dial color"), colors]))
+            } else if style.tileReference == nil {
+                let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Display label")
+                labelField = label
+                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
+                let symbols = picker(["No icon"] + Array(Self.symbols.dropFirst()), Self.symbols.firstIndex(of: style.symbol) ?? 0,
+                                     action: #selector(changeTileSymbol(_:)))
+                symbolPicker = symbols
+                for (index, symbol) in Self.symbols.enumerated() where !symbol.isEmpty {
+                    symbols.item(at: index)?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: symbol)
                 }
-                if let reference = style.tileReference, tileCatalog[reference] == nil {
-                    let missing = NSMenuItem(title: "Tile pack unavailable", action: nil, keyEquivalent: "")
-                    missing.representedObject = reference
-                    face.menu?.addItem(missing)
-                    face.select(missing)
-                }
-                face.target = self
-                face.action = #selector(changeTileFace(_:))
-                face.widthAnchor.constraint(lessThanOrEqualToConstant: 280).isActive = true
-                tileFace = face
-                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Display"), face]))
-                let kind = style.tileReference.flatMap { tileCatalog[$0]?.kind }
-                if kind?.isWeather == true {
-                    editPanel.addArrangedSubview(button("Weather location…", #selector(chooseWeatherLocation)))
-                } else if kind == .clock {
-                    editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Dial color"), colors]))
-                } else if style.tileReference == nil {
-                    let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Display label")
-                    labelField = label
-                    editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
-                    let symbols = picker(["No icon"] + Array(Self.symbols.dropFirst()), Self.symbols.firstIndex(of: style.symbol) ?? 0,
-                                         action: #selector(changeTileSymbol(_:)))
-                    symbolPicker = symbols
-                    for (index, symbol) in Self.symbols.enumerated() where !symbol.isEmpty {
-                        symbols.item(at: index)?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: symbol)
-                    }
-                    editPanel.addArrangedSubview(row([symbols, colors]))
-                }
+                editPanel.addArrangedSubview(row([symbols, colors]))
             }
         }
         if case .button = selected {
@@ -927,12 +925,29 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func changeTileFace(_ sender: NSPopUpButton) {
-        guard sender === tileFace, sender.indexOfSelectedItem >= 0 else { return }
+        guard sender === tileFace, let item = sender.selectedItem else { return }
+        if item.tag == 1 {
+            if library.sets[editingIndex].tiles[selected.key]?.iconApplication == nil { chooseIconApp() }
+            return
+        }
         let key = selected.key
-        let reference = sender.selectedItem?.representedObject as? String
         mutate {
             $0.tiles[key, default: TileStyle()].face = nil
-            $0.tiles[key, default: TileStyle()].packTile = reference
+            $0.tiles[key, default: TileStyle()].packTile = item.representedObject as? String
+            $0.tiles[key, default: TileStyle()].iconApplication = nil
+        }
+    }
+
+    @objc private func chooseIconApp() {
+        guard let identifier = chooseApplication() else {
+            rebuildInspector()
+            return
+        }
+        let key = selected.key
+        mutate {
+            $0.tiles[key, default: TileStyle()].face = nil
+            $0.tiles[key, default: TileStyle()].packTile = nil
+            $0.tiles[key, default: TileStyle()].iconApplication = identifier
         }
     }
 
