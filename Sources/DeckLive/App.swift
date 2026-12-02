@@ -53,6 +53,9 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let brightnessSlider = NSSlider()
     private let brightnessValue = NSTextField(labelWithString: "")
     private let editPanel = NSStackView()
+    private let inspectorScroll = NSScrollView()
+    private lazy var deleteSetButton = button("Delete…", #selector(deleteSet))
+    private lazy var activateSetButton = button("Activate", #selector(useEditedSet))
     private let follow = NSButton(checkboxWithTitle: "Follow active app", target: nil, action: nil)
     private var controls: [NSButton: Control] = [:]
     private var nameField: NSTextField?
@@ -65,10 +68,34 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var valueField: NSTextField?
     private var destinationPicker: NSPopUpButton?
 
-    private static let symbols = ["", "folder", "arrow.right", "play.fill", "pause.fill", "stop.fill", "backward.fill",
-                                  "forward.fill", "speaker.wave.2", "speaker.slash", "mic", "camera", "gearshape",
-                                  "keyboard", "scissors", "doc.on.doc", "clipboard", "magnifyingglass", "star",
-                                  "moon", "sun.max", "music.note", "link", "terminal", "globe", "rectangle.on.rectangle"]
+    private static let symbols: [(symbol: String, name: String)] = [
+        ("", "No icon"),
+        ("folder", "Folder"),
+        ("arrow.right", "Right arrow"),
+        ("play.fill", "Play"),
+        ("pause.fill", "Pause"),
+        ("stop.fill", "Stop"),
+        ("backward.fill", "Rewind"),
+        ("forward.fill", "Fast forward"),
+        ("speaker.wave.2", "Speaker"),
+        ("speaker.slash", "Mute"),
+        ("mic", "Microphone"),
+        ("camera", "Camera"),
+        ("gearshape", "Gear"),
+        ("keyboard", "Keyboard"),
+        ("scissors", "Scissors"),
+        ("doc.on.doc", "Copy"),
+        ("clipboard", "Clipboard"),
+        ("magnifyingglass", "Search"),
+        ("star", "Star"),
+        ("moon", "Moon"),
+        ("sun.max", "Sun"),
+        ("music.note", "Music note"),
+        ("link", "Link"),
+        ("terminal", "Terminal"),
+        ("globe", "Globe"),
+        ("rectangle.on.rectangle", "Overlapping windows"),
+    ]
 
     static func main() {
         let app = NSApplication.shared
@@ -541,13 +568,14 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func makeWindow() {
-        let frame = NSRect(x: 0, y: 0, width: 980, height: 530)
+        let frame = NSRect(x: 0, y: 0, width: 1000, height: 575)
         window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "DeckLive"
         window.delegate = self
         window.isReleasedWhenClosed = false
-        window.contentMinSize = frame.size
+        window.contentMinSize = NSSize(width: 960, height: 450)
+        window.setFrameAutosaveName("DeckLiveEditor")
         window.center()
         let root = NSStackView()
         root.orientation = .vertical
@@ -560,7 +588,8 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSLayoutConstraint.activate([
             root.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
             root.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
-            root.topAnchor.constraint(equalTo: content.topAnchor, constant: 20)
+            root.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+            root.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16)
         ])
 
         setPicker.target = self
@@ -568,10 +597,14 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         setPicker.widthAnchor.constraint(equalToConstant: 180).isActive = true
         follow.target = self
         follow.action = #selector(toggleFollow)
-        root.addArrangedSubview(row([NSTextField(labelWithString: "Edit set"), setPicker, button("New", #selector(addSet)),
-                                     button("Duplicate", #selector(duplicateSet)), button("Delete…", #selector(deleteSet)),
-                                     button("Activate", #selector(useEditedSet)), follow]))
-        activeLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        follow.toolTip = "Activate linked sets when you switch apps."
+        activateSetButton.bezelStyle = .rounded
+        root.addArrangedSubview(row([labeled("Edit set", setPicker), button("New", #selector(addSet)),
+                                     button("Duplicate", #selector(duplicateSet)), deleteSetButton,
+                                     activateSetButton, follow], spacing: 10))
+        activeLabel.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        activeLabel.lineBreakMode = .byTruncatingTail
+        activeLabel.widthAnchor.constraint(equalToConstant: 248).isActive = true
         brightnessSlider.minValue = 0
         brightnessSlider.maxValue = Double(LiveSWire.maximumBrightness)
         brightnessSlider.numberOfTickMarks = Int(LiveSWire.maximumBrightness) + 1
@@ -579,22 +612,49 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         brightnessSlider.isContinuous = true
         brightnessSlider.target = self
         brightnessSlider.action = #selector(changeBrightness(_:))
-        brightnessSlider.setAccessibilityLabel("Deck brightness")
         brightnessSlider.widthAnchor.constraint(equalToConstant: 155).isActive = true
         brightnessValue.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         brightnessValue.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        root.addArrangedSubview(row([activeLabel, button("Tile Packs…", #selector(manageTilePacks)),
-                                     NSTextField(labelWithString: "Brightness"), brightnessSlider, brightnessValue], spacing: 12))
+        brightnessValue.setAccessibilityElement(false)
+        root.addArrangedSubview(row([activeLabel, labeled("Brightness", brightnessSlider, accessibilityTitle: "Deck brightness"),
+                                     brightnessValue, button("Tile Packs…", #selector(manageTilePacks))], spacing: 10))
+        let divider = NSBox()
+        divider.boxType = .separator
+        root.addArrangedSubview(divider)
+        divider.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
 
         editPanel.orientation = .vertical
         editPanel.alignment = .leading
         editPanel.spacing = 8
-        root.addArrangedSubview(row([makeControlLayout(), editPanel], spacing: 24, alignment: .top))
+        let document = InspectorDocumentView()
+        editPanel.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(editPanel)
+        inspectorScroll.documentView = document
+        inspectorScroll.drawsBackground = false
+        inspectorScroll.hasVerticalScroller = true
+        inspectorScroll.verticalScrollElasticity = .none
+        document.translatesAutoresizingMaskIntoConstraints = false
+        let body = row([makeControlLayout(), inspectorScroll], spacing: 24, alignment: .top)
+        body.setClippingResistancePriority(.required, for: .horizontal)
+        root.addArrangedSubview(body)
+        NSLayoutConstraint.activate([
+            body.widthAnchor.constraint(equalTo: root.widthAnchor),
+            inspectorScroll.topAnchor.constraint(equalTo: body.topAnchor),
+            inspectorScroll.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            document.widthAnchor.constraint(equalTo: inspectorScroll.contentView.widthAnchor),
+            editPanel.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 2),
+            editPanel.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -4),
+            editPanel.topAnchor.constraint(equalTo: document.topAnchor, constant: 2),
+            editPanel.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -6)
+        ])
         status.textColor = .secondaryLabelColor
         status.lineBreakMode = .byWordWrapping
         status.maximumNumberOfLines = 3
-        root.addArrangedSubview(status)
-        status.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor).isActive = true
+        status.setContentCompressionResistancePriority(.required, for: .vertical)
+        let footer = row([status, button("Reconnect", #selector(reconnect))], spacing: 12)
+        root.addArrangedSubview(footer)
+        footer.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor).isActive = true
+        window.initialFirstResponder = setPicker
     }
 
     private func makeControlLayout() -> NSView {
@@ -605,33 +665,27 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         layout.alignment = .leading
         layout.spacing = 6
         layout.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
-        layout.wantsLayer = true
-        layout.layer?.cornerRadius = 15
-        layout.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.06).cgColor
-        layout.layer?.borderWidth = 1
-        layout.layer?.borderColor = NSColor.separatorColor.cgColor
 
         for index in 0..<3 {
             let left: NSStackView
             if index < 2 {
-                let turnLeft = controlButton(.dialLeft(index), width: 25, height: 25)
+                let turnLeft = controlButton(.dialLeft(index), width: 28, height: 28)
                 turnLeft.title = ""
                 turnLeft.image = NSImage(systemSymbolName: "arrow.counterclockwise", accessibilityDescription: nil)
                 let press = controlButton(.dialPress(index), width: 44, height: 44)
                 press.bezelStyle = .circular
                 press.title = ""
                 press.image = NSImage(systemSymbolName: "dial.medium", accessibilityDescription: nil)
-                let turnRight = controlButton(.dialRight(index), width: 25, height: 25)
+                let turnRight = controlButton(.dialRight(index), width: 28, height: 28)
                 turnRight.title = ""
                 turnRight.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
-                left = row([turnLeft, press, turnRight], spacing: 3)
+                left = row([turnLeft, press, turnRight], spacing: 2)
             } else {
                 let home = hardwareButton(0)
                 left = row([home])
             }
 
             let leftSlot = NSView()
-            left.translatesAutoresizingMaskIntoConstraints = false
             left.translatesAutoresizingMaskIntoConstraints = false
             leftSlot.addSubview(left)
             NSLayoutConstraint.activate([
@@ -645,7 +699,22 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let right = hardwareButton(index + 1)
             layout.addArrangedSubview(row([leftSlot, keys, right], spacing: 12))
         }
-        return layout
+        let bezel = NSBox()
+        bezel.titlePosition = .noTitle
+        bezel.contentViewMargins = .zero
+        let interior = NSView()
+        bezel.contentView = interior
+        layout.translatesAutoresizingMaskIntoConstraints = false
+        interior.addSubview(layout)
+        NSLayoutConstraint.activate([
+            layout.leadingAnchor.constraint(equalTo: interior.leadingAnchor),
+            layout.trailingAnchor.constraint(equalTo: interior.trailingAnchor),
+            layout.topAnchor.constraint(equalTo: interior.topAnchor),
+            layout.bottomAnchor.constraint(equalTo: interior.bottomAnchor),
+            bezel.widthAnchor.constraint(equalToConstant: 588),
+            bezel.heightAnchor.constraint(equalToConstant: tileSize * 3 + layout.spacing * 2 + 28)
+        ])
+        return bezel
     }
 
     private func hardwareButton(_ index: Int) -> NSButton {
@@ -664,6 +733,19 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return stack
     }
 
+    private func labeled(_ title: String, _ control: NSControl, accessibilityTitle: String? = nil) -> NSStackView {
+        let label = NSTextField(labelWithString: title)
+        label.setAccessibilityElement(false)
+        control.setAccessibilityLabel(accessibilityTitle ?? title)
+        return row([label, control])
+    }
+
+    private func sectionHeading(_ title: String) -> NSTextField {
+        let heading = NSTextField(labelWithString: title)
+        heading.font = .systemFont(ofSize: 15, weight: .semibold)
+        return heading
+    }
+
     private func button(_ title: String, _ action: Selector) -> NSButton {
         NSButton(title: title, target: self, action: action)
     }
@@ -671,6 +753,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func controlButton(_ control: Control, width: CGFloat, height: CGFloat) -> NSButton {
         let button = button(control.title, #selector(pickControl(_:)))
         button.bezelStyle = .regularSquare
+        button.setButtonType(.pushOnPushOff)
         button.widthAnchor.constraint(equalToConstant: width).isActive = true
         button.heightAnchor.constraint(equalToConstant: height).isActive = true
         button.setAccessibilityLabel(control.title)
@@ -683,7 +766,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let main = NSMenu()
         let item = NSMenuItem()
         item.submenu = NSMenu(title: "DeckLive")
-        item.submenu?.addItem(withTitle: "Close Editor", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        item.submenu?.addItem(withTitle: "About DeckLive", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         item.submenu?.addItem(.separator())
         item.submenu?.addItem(withTitle: "Quit DeckLive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         main.addItem(item)
@@ -693,7 +776,20 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             edit.submenu?.addItem(withTitle: title, action: Selector(selector), keyEquivalent: key)
         }
         main.addItem(edit)
+        let device = NSMenuItem()
+        device.submenu = NSMenu(title: "Device")
+        for (title, action) in [("Reconnect", #selector(reconnect)), ("Tile Packs…", #selector(manageTilePacks))] {
+            device.submenu?.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        main.addItem(device)
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close Editor", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowItem.submenu = windowMenu
+        main.addItem(windowItem)
         NSApp.mainMenu = main
+        NSApp.windowsMenu = windowMenu
         menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = menuItem.button {
             button.image = NSImage(systemSymbolName: "square.grid.3x3.fill", accessibilityDescription: "DeckLive")
@@ -744,10 +840,13 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func refreshStatus() {
         guard window != nil else { return }
         let name = library.sets.first { $0.id == activeID }?.name ?? "—"
-        activeLabel.stringValue = "On device: \(name)"
+        activeLabel.stringValue = "Active set: \(name)"
+        activeLabel.toolTip = activeLabel.stringValue
+        activateSetButton.isEnabled = library.sets[editingIndex].id != activeID
         let level = lightsOff ? 0 : library.brightness
         brightnessSlider.integerValue = Int(level)
         brightnessValue.stringValue = level == 0 ? "Off" : "\(level)/\(LiveSWire.maximumBrightness)"
+        brightnessSlider.setAccessibilityValueDescription(level == 0 ? "Off" : "\(level) of \(LiveSWire.maximumBrightness)")
         status.stringValue = [connection, notice].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
@@ -758,6 +857,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             setPicker.item(at: index)?.representedObject = item.id
         }
         setPicker.selectItem(at: editingIndex)
+        deleteSetButton.isEnabled = library.sets.count > 1
         follow.state = library.followApps ? .on : .off
         refreshControls()
         rebuildInspector()
@@ -781,6 +881,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let set = library.sets[editingIndex]
         for (button, control) in controls {
             button.state = selected == control ? .on : .off
+            button.setAccessibilityLabel(control.title)
             button.contentTintColor = selected == control ? .controlAccentColor : nil
             if case .button = control, selected != control, let color = set.lights[control.key] {
                 button.contentTintColor = DeckColor.color(color)
@@ -796,20 +897,30 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     button.title = String(label.prefix(16))
                     button.image = preview
                     button.imagePosition = label.isEmpty ? .imageOnly : .imageAbove
-                    button.toolTip = applicationName(for: bundleID)
+                    let description = label.isEmpty ? applicationName(for: bundleID) : label
+                    button.toolTip = "\(control.title): \(description)"
+                    button.setAccessibilityLabel(button.toolTip)
                     button.bezelColor = DeckColor.color(style.color)
                     continue
                 }
                 button.toolTip = control.title
                 if let reference = style.tileReference {
                     let definition = tileCatalog[reference]
-                    button.title = String((definition?.name ?? "Tile removed").prefix(18))
+                    let name = definition?.name ?? "Tile unavailable"
+                    button.title = name
+                    button.toolTip = "\(control.title): \(name)"
+                    button.setAccessibilityLabel(button.toolTip)
                     button.image = NSImage(systemSymbolName: definition?.symbol ?? "square.dashed", accessibilityDescription: nil)
                     button.imagePosition = .imageAbove
                     button.bezelColor = DeckColor.color(definition?.kind == .clock ? style.color : definition?.colorIndex ?? 0)
                     continue
                 }
                 button.title = style.label.isEmpty ? (style.symbol.isEmpty ? String(index + 1) : "") : String(style.label.prefix(16))
+                let iconName = Self.symbols.first { $0.symbol == style.symbol && !$0.symbol.isEmpty }?.name
+                if let description = style.label.isEmpty ? iconName : style.label {
+                    button.toolTip = "\(control.title): \(description)"
+                    button.setAccessibilityLabel(button.toolTip)
+                }
                 button.image = style.symbol.isEmpty ? nil : NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
                 button.imagePosition = .imageAbove
                 button.bezelColor = style.label.isEmpty && style.symbol.isEmpty ? nil : DeckColor.color(style.color)
@@ -837,6 +948,8 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func rebuildInspector() {
+        let focusedControl = window.firstResponder as? NSPopUpButton
+        let focusLabel = focusedControl?.isDescendant(of: editPanel) == true ? focusedControl?.accessibilityLabel() : nil
         for view in editPanel.arrangedSubviews {
             editPanel.removeArrangedSubview(view)
             view.removeFromSuperview()
@@ -853,18 +966,22 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let app = set.application ?? ""
         let name = field(set.name, action: #selector(renameSet(_:)))
         nameField = name
-        editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Name"), name]))
-        editPanel.addArrangedSubview(row([button(app.isEmpty ? "Link set to app…" : "Change set’s linked app…", #selector(linkApp)),
-                                         button("Clear link", #selector(clearLink))]))
+        editPanel.addArrangedSubview(sectionHeading("Set"))
+        editPanel.addArrangedSubview(labeled("Name", name, accessibilityTitle: "Set name"))
+        let link = button(app.isEmpty ? "Link set to app…" : "Change linked app…", #selector(linkApp))
+        editPanel.addArrangedSubview(app.isEmpty ? link : row([link, button("Clear link", #selector(clearLink))]))
         if !app.isEmpty {
-            let appLabel = NSTextField(labelWithString: "Auto-activate set in \(applicationName(for: app))")
+            let appLabel = NSTextField(labelWithString: "Linked app: \(applicationName(for: app))")
+            appLabel.toolTip = appLabel.stringValue
             appLabel.lineBreakMode = .byTruncatingMiddle
             appLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
             editPanel.addArrangedSubview(appLabel)
         }
 
-        let heading = NSTextField(labelWithString: selected.title)
-        heading.font = .systemFont(ofSize: 15, weight: .semibold)
+        let heading = sectionHeading(selected.title)
+        if let lastSetField = editPanel.arrangedSubviews.last {
+            editPanel.setCustomSpacing(16, after: lastSetField)
+        }
         editPanel.addArrangedSubview(heading)
         let action = set.actions[selected.key] ?? DeckAction()
         if case .tile = selected {
@@ -894,62 +1011,73 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             face.target = self
             face.action = #selector(changeTileFace(_:))
-            face.widthAnchor.constraint(lessThanOrEqualToConstant: 280).isActive = true
+            face.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
             tileFace = face
-            editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Display"), face]))
+            editPanel.addArrangedSubview(labeled("Display", face))
             let kind = style.tileReference.flatMap { tileCatalog[$0]?.kind }
             if let identifier = style.iconApplication {
                 let name = NSTextField(labelWithString: applicationName(for: identifier))
                 name.lineBreakMode = .byTruncatingMiddle
                 name.widthAnchor.constraint(lessThanOrEqualToConstant: 145).isActive = true
-                editPanel.addArrangedSubview(row([button("Choose display app…", #selector(chooseIconApp)), name]))
+                editPanel.addArrangedSubview(button("Choose display app…", #selector(chooseIconApp)))
+                editPanel.addArrangedSubview(name)
                 let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Optional label")
                 labelField = label
-                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
-                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Background"), colors]))
+                editPanel.addArrangedSubview(labeled("Label", label))
+                editPanel.addArrangedSubview(labeled("Background", colors))
             } else if kind?.isWeather == true {
                 editPanel.addArrangedSubview(button("Weather location…", #selector(chooseWeatherLocation)))
             } else if kind == .solar {
                 editPanel.addArrangedSubview(button("Location…", #selector(chooseWeatherLocation)))
             } else if kind == .clock {
-                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Dial color"), colors]))
+                editPanel.addArrangedSubview(labeled("Dial color", colors))
             } else if style.tileReference == nil {
                 let label = field(style.label, action: #selector(changeTileLabel(_:)), placeholder: "Display label")
                 labelField = label
-                editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Label"), label]))
-                let symbols = picker(["No icon"] + Array(Self.symbols.dropFirst()), Self.symbols.firstIndex(of: style.symbol) ?? 0,
+                editPanel.addArrangedSubview(labeled("Label", label))
+                let symbols = picker(Self.symbols.map(\.name), Self.symbols.firstIndex { $0.symbol == style.symbol } ?? 0,
                                      action: #selector(changeTileSymbol(_:)))
                 symbolPicker = symbols
-                for (index, symbol) in Self.symbols.enumerated() where !symbol.isEmpty {
-                    symbols.item(at: index)?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: symbol)
+                for (index, icon) in Self.symbols.enumerated() where !icon.symbol.isEmpty {
+                    symbols.item(at: index)?.image = NSImage(systemSymbolName: icon.symbol, accessibilityDescription: nil)
                 }
-                editPanel.addArrangedSubview(row([symbols, colors]))
+                editPanel.addArrangedSubview(labeled("Icon", symbols))
+                editPanel.addArrangedSubview(labeled("Background", colors))
             }
         }
         if case .button = selected {
             let light = picker(["Off"] + DeckColor.names, set.lights[selected.key].map { $0 + 1 } ?? 0,
                                action: #selector(changeLight(_:)))
             lightPicker = light
-            editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Light"), light]))
+            editPanel.addArrangedSubview(labeled("Light", light))
         }
 
         let kind = picker(ActionKind.names, action.kind.rawValue, action: #selector(changeKind(_:)))
         kindPicker = kind
-        editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Action"), kind]))
+        editPanel.addArrangedSubview(labeled("Action", kind))
         switch action.kind {
         case .shortcut:
             let capture = ShortcutButton(title: action.shortcut?.name ?? "Record shortcut…", target: nil, action: nil)
+            capture.target = capture
+            capture.action = #selector(ShortcutButton.startRecording)
+            capture.setAccessibilityLabel("Record shortcut")
+            capture.setAccessibilityValue(action.shortcut?.name)
+            capture.toolTip = "Press Escape to cancel recording."
             capture.didRecord = { [weak self] shortcut in self?.changeShortcut(shortcut) }
-            editPanel.addArrangedSubview(row([capture, button("Allow shortcuts…", #selector(requestAccessibility))]))
+            editPanel.addArrangedSubview(capture)
+            if !AXIsProcessTrusted() {
+                editPanel.addArrangedSubview(button("Allow DeckLive to send shortcuts…", #selector(requestAccessibility)))
+            }
         case .openApp:
             let label = NSTextField(labelWithString: action.launchBundleID.map { applicationName(for: $0) } ?? "Choose an application")
             label.lineBreakMode = .byTruncatingMiddle
             label.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
-            editPanel.addArrangedSubview(row([button("Choose app to launch…", #selector(chooseActionApp)), label]))
+            editPanel.addArrangedSubview(button("Choose app to launch…", #selector(chooseActionApp)))
+            if action.launchBundleID != nil { editPanel.addArrangedSubview(label) }
         case .openURL:
             let url = field(action.value, action: #selector(changeURL(_:)), placeholder: "https://example.com")
             valueField = url
-            editPanel.addArrangedSubview(url)
+            editPanel.addArrangedSubview(labeled("URL", url))
         case .switchSet:
             let destination = NSPopUpButton()
             destination.menu?.addItem(NSMenuItem(title: "Choose a set", action: nil, keyEquivalent: ""))
@@ -961,8 +1089,14 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             destination.target = self
             destination.action = #selector(changeDestination(_:))
             destinationPicker = destination
-            editPanel.addArrangedSubview(destination)
+            destination.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
+            editPanel.addArrangedSubview(labeled("Destination", destination))
         default: break
+        }
+        window.recalculateKeyViewLoop()
+        if let focusLabel, let replacement = [tileFace, symbolPicker, tileColor, lightPicker, kindPicker, destinationPicker]
+            .compactMap({ $0 }).first(where: { $0.accessibilityLabel() == focusLabel }) {
+            window.makeFirstResponder(replacement)
         }
     }
 
@@ -980,15 +1114,17 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func pickSet() {
+        window.endEditing(for: nil)
         editingID = setPicker.selectedItem?.representedObject as? UUID
         refresh()
     }
 
     @objc private func pickControl(_ sender: NSButton) {
         guard let control = controls[sender] else { return }
-        window.makeFirstResponder(nil)
+        window.makeFirstResponder(sender)
         selected = control
-        refresh()
+        refreshControls()
+        rebuildInspector()
     }
 
     @objc private func useEditedSet() { activateSet(library.sets[editingIndex].id) }
@@ -1002,6 +1138,13 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         editingID = set.id
         save()
         refresh()
+        focusSetName()
+    }
+
+    private func focusSetName() {
+        inspectorScroll.contentView.scroll(to: .zero)
+        inspectorScroll.reflectScrolledClipView(inspectorScroll.contentView)
+        nameField?.selectText(nil)
     }
 
     @objc private func duplicateSet() {
@@ -1017,6 +1160,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         editingID = set.id
         save()
         refresh()
+        focusSetName()
     }
 
     @objc private func deleteSet() {
@@ -1024,6 +1168,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let id = library.sets[editingIndex].id
         let alert = NSAlert()
         alert.messageText = "Delete “\(library.sets[editingIndex].name)”?"
+        alert.informativeText = "This removes the set and any actions that switch to it."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn, let index = library.sets.firstIndex(where: { $0.id == id }) else { return }
@@ -1119,6 +1264,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let remove = dialog.addButton(withTitle: "Uninstall…")
             remove.isEnabled = !packs.isEmpty && !loadFailed
             let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 290, height: 28))
+            picker.setAccessibilityLabel("Installed tile pack")
             if !packs.isEmpty {
                 picker.addItems(withTitles: packs.map { "\($0.name) (\($0.id))" })
                 dialog.accessoryView = picker
@@ -1172,7 +1318,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.messageText = title
         alert.informativeText = detail
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: buttonTitle)
+        alert.addButton(withTitle: buttonTitle).hasDestructiveAction = buttonTitle == "Uninstall"
         return alert.runModal() == .alertSecondButtonReturn
     }
 
@@ -1200,6 +1346,8 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.addButton(withTitle: "Cancel")
         let latitude = NSTextField(string: library.weatherLocation.map { String($0.latitude) } ?? "")
         let longitude = NSTextField(string: library.weatherLocation.map { String($0.longitude) } ?? "")
+        latitude.setAccessibilityLabel("Latitude")
+        longitude.setAccessibilityLabel("Longitude")
         latitude.placeholderString = "−90 to 90"
         longitude.placeholderString = "−180 to 180"
         let form = NSGridView(views: [
@@ -1242,7 +1390,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func changeTileSymbol(_ sender: NSPopUpButton) {
         guard sender === symbolPicker, Self.symbols.indices.contains(sender.indexOfSelectedItem) else { return }
         let key = selected.key
-        mutate { $0.tiles[key, default: TileStyle()].symbol = Self.symbols[sender.indexOfSelectedItem] }
+        mutate { $0.tiles[key, default: TileStyle()].symbol = Self.symbols[sender.indexOfSelectedItem].symbol }
     }
 
     @objc private func changeTileColor(_ sender: NSPopUpButton) {
@@ -1262,7 +1410,10 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         editAction { $0 = DeckAction(kind: kind) }
     }
 
-    private func changeShortcut(_ shortcut: Shortcut) { editAction { $0.shortcut = shortcut } }
+    private func changeShortcut(_ shortcut: Shortcut) {
+        let key = selected.key
+        mutate({ $0.actions[key, default: DeckAction()].shortcut = shortcut }, refreshInspector: false)
+    }
 
     @objc private func changeURL(_ sender: NSTextField) {
         guard sender === valueField else { return }
@@ -1323,25 +1474,34 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
+private final class InspectorDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 @MainActor
 private final class ShortcutButton: NSButton {
     var didRecord: ((Shortcut) -> Void)?
     private var recording = false
     private var original = ""
+    private var previousValue: Any?
 
-    override func mouseDown(with event: NSEvent) { startRecording() }
-    override func performClick(_ sender: Any?) { startRecording() }
     override var acceptsFirstResponder: Bool { true }
 
-    private func startRecording() {
+    @objc func startRecording() {
         guard !recording, window?.makeFirstResponder(self) == true else { return }
         recording = true
         original = title
+        previousValue = accessibilityValue()
         title = "Press a shortcut"
+        setAccessibilityValue("Recording. Press Escape to cancel.")
     }
 
     override func resignFirstResponder() -> Bool {
-        if recording { title = original; recording = false }
+        if recording {
+            title = original
+            setAccessibilityValue(previousValue)
+            recording = false
+        }
         return super.resignFirstResponder()
     }
 
@@ -1350,6 +1510,7 @@ private final class ShortcutButton: NSButton {
         let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
         if event.keyCode == 53 && modifiers.isEmpty {
             title = original
+            setAccessibilityValue(previousValue)
             recording = false
             return
         }
@@ -1360,6 +1521,7 @@ private final class ShortcutButton: NSButton {
         let name = prefix + (key.isEmpty || key.unicodeScalars.allSatisfy { $0.value >= 0xf700 && $0.value <= 0xf8ff } ? "Key \(event.keyCode)" : key)
         recording = false
         title = name
+        setAccessibilityValue(name)
         didRecord?(Shortcut(code: event.keyCode, modifiers: UInt64(modifiers.rawValue), name: name))
     }
 
