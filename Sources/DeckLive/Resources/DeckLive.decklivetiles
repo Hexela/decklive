@@ -7,6 +7,7 @@
     {"id": "rainfall", "name": "Rainfall", "kind": "rainfall", "symbol": "cloud.rain", "color": "blue"},
     {"id": "temperature", "name": "Temperature", "kind": "temperature", "symbol": "thermometer.medium", "color": "purple"},
     {"id": "moon", "name": "Moon phase", "kind": "moon", "symbol": "moonphase.first.quarter"},
-    {"id": "date", "name": "Date", "kind": "date", "symbol": "calendar", "color": "red"}
+    {"id": "date", "name": "Date", "kind": "date", "symbol": "calendar", "color": "red"},
+    {"id": "sunrise-sunset", "name": "Sunrise & sunset", "kind": "solar", "symbol": "sun.horizon", "color": "amber"}
   ]
 }

@@ -102,12 +102,12 @@ struct ProfileLibrary: Codable {
 
 @MainActor
 enum TileRenderer {
-    static func render(_ style: TileStyle, appIcon: NSImage? = nil, weather: WeatherTile? = nil, moon: MoonPhase? = nil, liveText: String? = nil, at date: Date = .now) -> [UInt8] {
+    static func render(_ style: TileStyle, appIcon: NSImage? = nil, weather: WeatherTile? = nil, moon: MoonPhase? = nil, liveText: String? = nil, solar: SolarTile? = nil, at date: Date = .now) -> [UInt8] {
         let size = 90
         let blank = [UInt8](repeating: 0, count: size * size * 2)
         let label = String(style.label.prefix(40))
         let symbol = style.symbol.isEmpty ? nil : NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
-        guard style.face == .date || liveText != nil || moon != nil || weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
+        guard style.face == .solar || style.face == .date || liveText != nil || moon != nil || weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
         guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
               let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return blank }
@@ -120,6 +120,8 @@ enum TileRenderer {
             drawMoon(moon)
         } else if let weather {
             drawWeather(weather, rainfall: style.face == .rainfall)
+        } else if style.face == .solar && appIcon == nil {
+            drawSolar(solar)
         } else if style.face == .date && appIcon == nil {
             drawDate(date)
         } else if style.face == .clock && appIcon == nil {
@@ -174,6 +176,56 @@ enum TileRenderer {
             result[2 * i + 1] = UInt8(pixel >> 8)
         }
         return result
+    }
+
+    private static func drawSolar(_ solar: SolarTile?) {
+        let face = NSBezierPath(roundedRect: NSRect(x: 1, y: 1, width: 88, height: 88), xRadius: 8, yRadius: 8)
+        let night = NSColor(srgbRed: 0.07, green: 0.12, blue: 0.23, alpha: 1)
+        let daylight = NSColor(srgbRed: 0.18, green: 0.47, blue: 0.72, alpha: 1)
+        NSGradient(starting: night, ending: solar.map { $0.elevation >= -0.833 } == true ? daylight : .black)?
+            .draw(in: face, angle: 90)
+
+        func text(_ value: String, x: CGFloat, y: CGFloat, size: CGFloat, color: NSColor = .white) {
+            let string = value as NSString
+            var font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+            if string.size(withAttributes: [.font: font]).width > 39 && x != 45 {
+                font = NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .semibold)
+            }
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+            let measured = string.size(withAttributes: attributes)
+            string.draw(at: NSPoint(x: x - measured.width / 2, y: y), withAttributes: attributes)
+        }
+
+        guard let solar else {
+            text("Sunrise & sunset", x: 45, y: 54, size: 10)
+            text("Set location", x: 45, y: 29, size: 10)
+            return
+        }
+
+        let horizon: CGFloat = 51
+        let line = NSBezierPath()
+        line.move(to: NSPoint(x: 7, y: horizon))
+        line.line(to: NSPoint(x: 83, y: horizon))
+        line.lineWidth = 1
+        NSColor(srgbRed: 0.65, green: 0.75, blue: 0.81, alpha: 1).setStroke()
+        line.stroke()
+
+        let offset = 25 * sin(solar.elevation * .pi / 180)
+        let sun = NSBezierPath(ovalIn: NSRect(x: 39, y: horizon + offset - 6, width: 12, height: 12))
+        if solar.elevation >= -0.833 {
+            NSColor(srgbRed: 1, green: 0.81, blue: 0.37, alpha: 1).setFill()
+            sun.fill()
+        } else {
+            NSColor(srgbRed: 0.85, green: 0.67, blue: 0.42, alpha: 1).setStroke()
+            sun.lineWidth = 1.5
+            sun.stroke()
+        }
+
+        let caption = NSColor(srgbRed: 0.70, green: 0.80, blue: 0.92, alpha: 1)
+        text("RISE", x: 23, y: 13, size: 8, color: caption)
+        text("SET", x: 67, y: 13, size: 8, color: caption)
+        text(solar.sunrise, x: 23, y: 2, size: 10)
+        text(solar.sunset, x: 67, y: 2, size: 10)
     }
 
     private static func drawDate(_ date: Date) {

@@ -20,6 +20,8 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var revision: UInt64 = 0
     private var displayTimer: Timer?
     private var dateTimer: Timer?
+    private var solarDay: (day: Date, location: WeatherLocation, results: SolarDay)?
+    private var solarPixels: (minute: Int, pixels: [UInt8])?
     private var datePixels: (day: Date, pixels: [UInt8])?
     private var weatherTask: Task<Void, Never>?
     private var forecast: (data: WeatherForecast, fetchedAt: Date)?
@@ -216,6 +218,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if visibleFaces.contains(.clock) || animatedRain { interval = 1 }
         else if !feeds.isEmpty { interval = 5 }
         else if needsWeather && library.weatherLocation != nil { interval = 30 }
+        else if visibleFaces.contains(.solar) && library.weatherLocation != nil { interval = 60 }
         else { interval = moon == nil ? 0 : 900 }
         updateDisplayTimer(interval: connected ? interval : 0)
         if advanceRevision { revision &+= 1 }
@@ -252,6 +255,9 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let pixels = TileRenderer.render(style, at: date)
                 clockPixels[style.color] = pixels
                 return pixels
+            }
+            if style.face == .solar, bundleID == nil, let location = library.weatherLocation {
+                return renderSolar(style, at: date, location: location)
             }
             if style.face == .date, bundleID == nil, let day {
                 if let cached = datePixels, cached.day == day.start { return cached.pixels }
@@ -291,6 +297,24 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    private func renderSolar(_ style: TileStyle, at date: Date, location: WeatherLocation) -> [UInt8] {
+        let calendar = Calendar.autoupdatingCurrent
+        guard let day = calendar.dateInterval(of: .day, for: date) else { return TileRenderer.render(style) }
+        let results: SolarDay
+        if let cached = solarDay, cached.day == day.start, cached.location == location {
+            results = cached.results
+        } else {
+            results = SolarDay(day: day, location: location)
+            solarDay = (day.start, location, results)
+            solarPixels = nil
+        }
+        let minute = Int(floor(date.timeIntervalSince1970 / 60))
+        if let cached = solarPixels, cached.minute == minute { return cached.pixels }
+        let pixels = TileRenderer.render(style, solar: SolarTile(day: results, at: date, location: location))
+        solarPixels = (minute, pixels)
+        return pixels
+    }
+
     private func updateDisplayTimer(interval: TimeInterval) {
         if displayTimer?.timeInterval == interval { return }
         displayTimer?.invalidate()
@@ -321,6 +345,8 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func dateSettingsChanged() {
         datePixels = nil
+        solarDay = nil
+        solarPixels = nil
         updateDateTimer(next: nil)
         if connected { updateDisplay(advanceRevision: false) }
     }
@@ -752,6 +778,8 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Background"), colors]))
             } else if kind?.isWeather == true {
                 editPanel.addArrangedSubview(button("Weather location…", #selector(chooseWeatherLocation)))
+            } else if kind == .solar {
+                editPanel.addArrangedSubview(button("Location…", #selector(chooseWeatherLocation)))
             } else if kind == .clock {
                 editPanel.addArrangedSubview(row([NSTextField(labelWithString: "Dial color"), colors]))
             } else if style.tileReference == nil {
@@ -1039,8 +1067,8 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func chooseWeatherLocation() {
         let alert = NSAlert()
-        alert.messageText = "Weather location"
-        alert.informativeText = "Enter coordinates for a city or area. DeckLive sends them to Open-Meteo to get the forecast for all weather tiles."
+        alert.messageText = "Tile location"
+        alert.informativeText = "Enter coordinates for a city or area. Sunrise and sunset are calculated on this Mac. Weather tiles use the same coordinates to get a forecast from Open-Meteo."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         let latitude = NSTextField(string: library.weatherLocation.map { String($0.latitude) } ?? "")

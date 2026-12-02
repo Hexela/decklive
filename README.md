@@ -53,3 +53,7 @@ Open **Tile Packs…** in the editor or right-click the menu bar icon to install
 ## Date tile
 
 Choose **Display → Date** on a touch key to show the weekday, day of the month and month name. The tile uses your Mac’s language and local time zone, and changes at midnight.
+
+## Sunrise & sunset tile
+
+Choose **Display → Sunrise & sunset** on a touch key. The tile marks the current solar elevation relative to the horizon and shows estimated sunrise and sunset times for today. It shares the saved weather coordinates, which you can change from **Location…**, and shows times in your Mac’s time zone. The solar calculation runs offline and shows a dash when no rise or set occurs that day. See the [NOAA solar position equations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF).
