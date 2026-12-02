@@ -46,7 +46,9 @@ struct Shortcut: Codable {
 
 enum ActionKind: Int, Codable, CaseIterable {
     case none, shortcut, openApp, openURL, switchSet, nextSet
-    static let names = ["None", "Keyboard shortcut", "Open application", "Open URL", "Switch to set", "Next set"]
+    case volumeDown = 6, volumeUp = 7, toggleMute = 8
+    static let names = ["None", "Keyboard shortcut", "Open application", "Open URL", "Switch to set", "Next set",
+                        "Decrease System Volume", "Increase System Volume", "Toggle System Mute"]
 }
 
 struct DeckAction: Codable {

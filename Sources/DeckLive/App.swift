@@ -652,6 +652,21 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         case .switchSet:
             if let id = UUID(uuidString: action.value) { activateSet(id) }
+        case .volumeDown, .volumeUp, .toggleMute:
+            let succeeded: Bool
+            switch action.kind {
+            case .volumeDown: succeeded = SystemVolume.adjust(by: -count)
+            case .volumeUp: succeeded = SystemVolume.adjust(by: count)
+            default: succeeded = SystemVolume.toggleMute()
+            }
+            let unavailable = "The current audio output does not support this audio control."
+            if !succeeded {
+                notice = unavailable
+                refreshStatus()
+            } else if notice == unavailable {
+                notice = ""
+                refreshStatus()
+            }
         case .nextSet:
             if let index = library.sets.firstIndex(where: { $0.id == activeID }) {
                 activateSet(library.sets[(index + 1) % library.sets.count].id)
