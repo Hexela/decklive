@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import EventKit
 import ApplicationServices
 import CoreGraphics
@@ -79,6 +80,18 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var valueField: NSTextField?
     private var destinationPicker: NSPopUpButton?
 
+    private struct AppTilePreset {
+        let appName: String
+        let shortcut: Shortcut
+    }
+
+    private static let appTilePresets = [
+        "\(TilePack.builtInID)/logic-play": AppTilePreset(
+            appName: "Logic Pro",
+            shortcut: Shortcut(code: UInt16(kVK_ANSI_KeypadEnter), modifiers: CGEventFlags.maskNumericPad.rawValue,
+                               name: "Keypad Enter", application: "com.apple.logic10"))
+    ]
+
     private static let symbols: [(symbol: String, name: String)] = [
         ("", "No icon"),
         ("folder", "Folder"),
@@ -118,6 +131,12 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let iconURL = Bundle.main.url(forResource: "DeckLive", withExtension: "icns")
+            ?? Bundle.module.url(forResource: "DeckLive", withExtension: "png"),
+           let icon = NSImage(contentsOf: iconURL) {
+            NSApp.applicationIconImage = icon
+        }
+
         let arguments = ProcessInfo.processInfo.arguments.dropFirst()
         let testPort = arguments.count == 2 && arguments.first == "--test-port" ? arguments.last : nil
         if testPort != nil { storageURL = FileManager.default.temporaryDirectory.appending(path: "DeckLive-\(UUID())/profiles.json") }
@@ -150,10 +169,11 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         makeWindow()
         makeMenu()
-        frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        if frontApp == Bundle.main.bundleIdentifier { frontApp = nil }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
                                                           name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        if let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            frontApp = app.bundleIdentifier
+        }
         setUpDisplaySleepTracking()
         resolveSet()
         let center = NotificationCenter.default
@@ -207,9 +227,8 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func appActivated(_ note: Notification) {
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let identifier = app.bundleIdentifier, identifier != Bundle.main.bundleIdentifier else { return }
-        guard frontApp != identifier else { return }
-        frontApp = identifier
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        frontApp = app.bundleIdentifier
         resolveSet()
     }
 
@@ -629,6 +648,11 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case .none: break
         case .shortcut:
             guard let shortcut = action.shortcut else { return }
+            var target: NSRunningApplication?
+            if let identifier = shortcut.application {
+                guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == identifier else { return }
+                target = app
+            }
             guard AXIsProcessTrusted() else {
                 notice = "Allow DeckLive in Privacy & Security → Accessibility to send shortcuts."
                 refreshStatus()
@@ -639,7 +663,11 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 for down in [true, false] {
                     let event = CGEvent(keyboardEventSource: nil, virtualKey: shortcut.code, keyDown: down)
                     event?.flags = CGEventFlags(rawValue: shortcut.modifiers)
-                    event?.post(tap: .cghidEventTap)
+                    if let target {
+                        event?.postToPid(target.processIdentifier)
+                    } else {
+                        event?.post(tap: .cghidEventTap)
+                    }
                 }
             }
         case .openApp:
@@ -1096,30 +1124,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let style = set.tiles[selected.key] ?? TileStyle()
             let colors = picker(DeckColor.names, style.color, action: #selector(changeTileColor(_:)))
             tileColor = colors
-            let face = NSPopUpButton()
-            face.addItem(withTitle: "Label and icon")
-            let appIcon = NSMenuItem(title: "App icon and name", action: nil, keyEquivalent: "")
-            appIcon.tag = 1
-            face.menu?.addItem(appIcon)
-            if style.iconApplication != nil { face.select(appIcon) }
-            for pack in availableTilePacks {
-                for definition in pack.tiles {
-                    let title = pack.id == TilePack.builtInID ? definition.name : "\(definition.name) — \(pack.name)"
-                    let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                    item.representedObject = pack.reference(for: definition)
-                    face.menu?.addItem(item)
-                    if pack.reference(for: definition) == style.tileReference { face.select(item) }
-                }
-            }
-            if let reference = style.tileReference, tileCatalog[reference] == nil {
-                let missing = NSMenuItem(title: "Tile pack unavailable", action: nil, keyEquivalent: "")
-                missing.representedObject = reference
-                face.menu?.addItem(missing)
-                face.select(missing)
-            }
-            face.target = self
-            face.action = #selector(changeTileFace(_:))
-            face.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
+            let face = makeDisplayPicker(for: style)
             tileFace = face
             editPanel.addArrangedSubview(labeled("Display", face))
             let kind = style.tileReference.flatMap { tileCatalog[$0]?.kind }
@@ -1186,6 +1191,12 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             capture.toolTip = "Press Escape to cancel recording."
             capture.didRecord = { [weak self] shortcut in self?.changeShortcut(shortcut) }
             editPanel.addArrangedSubview(capture)
+            if let identifier = action.shortcut?.application {
+                let scope = NSTextField(labelWithString: "Only in \(applicationName(for: identifier))")
+                scope.lineBreakMode = .byTruncatingTail
+                scope.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
+                editPanel.addArrangedSubview(scope)
+            }
             if !AXIsProcessTrusted() {
                 editPanel.addArrangedSubview(button("Allow DeckLive to send shortcuts…", #selector(requestAccessibility)))
             }
@@ -1349,17 +1360,74 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    @objc private func changeTileFace(_ sender: NSPopUpButton) {
-        guard sender === tileFace, let item = sender.selectedItem else { return }
+    private func makeDisplayPicker(for style: TileStyle) -> NSPopUpButton {
+        let face = NSPopUpButton(frame: .zero, pullsDown: true)
+        let menu = NSMenu()
+        let selectedReference = style.tileReference
+        let referenceTitle = selectedReference.map { reference in
+            let name = tileCatalog[reference]?.name ?? "Tile pack unavailable"
+            return Self.appTilePresets[reference].map { "\($0.appName) → \(name)" } ?? name
+        }
+        let title = style.iconApplication == nil ? referenceTitle ?? "Label and icon" : "App icon and name"
+        menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+
+        func addChoice(_ title: String, to menu: NSMenu, reference: String? = nil, isAppIcon: Bool = false) {
+            let item = menu.addItem(withTitle: title, action: #selector(changeTileFace(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = isAppIcon ? 1 : 0
+            item.representedObject = reference
+            let isSelected = isAppIcon ? style.iconApplication != nil
+                : style.iconApplication == nil && reference == selectedReference
+            item.state = isSelected ? .on : .off
+        }
+
+        addChoice("Label and icon", to: menu)
+        addChoice("App icon and name", to: menu, isAppIcon: true)
+        var appMenus: [String: NSMenu] = [:]
+        for pack in availableTilePacks {
+            for definition in pack.tiles {
+                let reference = pack.reference(for: definition)
+                if let preset = Self.appTilePresets[reference] {
+                    let submenu = appMenus[preset.appName] ?? NSMenu(title: preset.appName)
+                    appMenus[preset.appName] = submenu
+                    addChoice(definition.name, to: submenu, reference: reference)
+                } else {
+                    let name = pack.id == TilePack.builtInID ? definition.name : "\(definition.name) — \(pack.name)"
+                    addChoice(name, to: menu, reference: reference)
+                }
+            }
+        }
+        if let selectedReference, tileCatalog[selectedReference] == nil {
+            addChoice("Tile pack unavailable", to: menu, reference: selectedReference)
+        }
+        if !appMenus.isEmpty { menu.addItem(.separator()) }
+        for name in appMenus.keys.sorted() {
+            menu.addItem(withTitle: name, action: nil, keyEquivalent: "").submenu = appMenus[name]
+        }
+
+        face.menu = menu
+        face.selectItem(at: 0)
+        face.setAccessibilityValue(title)
+        face.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
+        return face
+    }
+
+    @objc private func changeTileFace(_ item: NSMenuItem) {
+        guard case .tile = selected else { return }
         if item.tag == 1 {
             if library.sets[editingIndex].tiles[selected.key]?.iconApplication == nil { chooseIconApp() }
             return
         }
         let key = selected.key
+        let reference = item.representedObject as? String
+        let preset = reference.flatMap { Self.appTilePresets[$0] }
         mutate {
             $0.tiles[key, default: TileStyle()].face = nil
-            $0.tiles[key, default: TileStyle()].packTile = item.representedObject as? String
+            $0.tiles[key, default: TileStyle()].packTile = reference
             $0.tiles[key, default: TileStyle()].iconApplication = nil
+            if let preset {
+                $0.actions[key] = DeckAction(kind: .shortcut, shortcut: preset.shortcut)
+            }
         }
     }
 
@@ -1533,7 +1601,11 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func changeShortcut(_ shortcut: Shortcut) {
         let key = selected.key
-        mutate({ $0.actions[key, default: DeckAction()].shortcut = shortcut }, refreshInspector: false)
+        mutate({ set in
+            var replacement = shortcut
+            replacement.application = set.actions[key]?.shortcut?.application
+            set.actions[key, default: DeckAction()].shortcut = replacement
+        }, refreshInspector: false)
     }
 
     @objc private func changeURL(_ sender: NSTextField) {

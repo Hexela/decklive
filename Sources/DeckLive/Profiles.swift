@@ -42,6 +42,7 @@ struct Shortcut: Codable {
     var code: UInt16
     var modifiers: UInt64
     var name: String
+    var application: String?
 }
 
 enum ActionKind: Int, Codable, CaseIterable {
