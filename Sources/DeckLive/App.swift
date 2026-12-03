@@ -31,6 +31,12 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }()
     private var calendarSnapshot: (tile: CalendarTile, refreshAt: Date)?
     private var calendarPixels: (tile: CalendarTile, pixels: [UInt8])?
+    private var musicTile = MusicTile()
+    private var musicPixels: [UInt8]?
+    private var musicVisible = false
+    private var musicRequestInFlight = false
+    private var pendingMusicPresses = 0
+    private var nextMusicRead = Date.distantPast
     private var calendarInspectorAccess: Bool?
     private var requestingCalendarAccess = false
     private var solarDay: (day: Date, location: WeatherLocation, results: SolarDay)?
@@ -82,14 +88,20 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private struct AppTilePreset {
         let appName: String
-        let shortcut: Shortcut
+        let action: DeckAction
     }
 
     private static let appTilePresets = [
         "\(TilePack.builtInID)/logic-play": AppTilePreset(
             appName: "Logic Pro",
-            shortcut: Shortcut(code: UInt16(kVK_ANSI_KeypadEnter), modifiers: CGEventFlags.maskNumericPad.rawValue,
-                               name: "Keypad Enter", application: "com.apple.logic10"))
+            action: DeckAction(kind: .shortcut,
+                               shortcut: Shortcut(code: UInt16(kVK_ANSI_KeypadEnter), modifiers: CGEventFlags.maskNumericPad.rawValue,
+                                                  name: "Keypad Enter", application: "com.apple.logic10"))
+        ),
+        "\(TilePack.builtInID)/music": AppTilePreset(
+            appName: "Apple Music",
+            action: DeckAction(kind: .musicPlayPause)
+        )
     ]
 
     private static let symbols: [(symbol: String, name: String)] = [
@@ -279,6 +291,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let date = Date.now
         if lightsOff {
             clearCalendar()
+            updateMusicVisibility(false)
             updateDisplayTimer(interval: 0)
             updateDateTimer(next: nil)
             updateLiveValues(for: [], at: date)
@@ -288,6 +301,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let references = set.tiles.values.compactMap(\.tileReference)
         let visibleFaces = Set(references.compactMap { tileCatalog[$0]?.kind })
+        updateMusicVisibility(connected && visibleFaces.contains(.music))
         let feeds = Set(references.filter { tileCatalog[$0]?.kind == .liveText })
         updateLiveValues(for: connected ? feeds : [], at: date)
         let needsWeather = visibleFaces.contains(where: \.isWeather)
@@ -305,7 +319,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let deadline = [day?.end, calendarSnapshot?.refreshAt].compactMap { $0 }.min()
         updateDateTimer(next: connected ? deadline : nil)
         let interval: TimeInterval
-        if visibleFaces.contains(.clock) || animatedRain { interval = 1 }
+        if visibleFaces.contains(.clock) || musicVisible || animatedRain { interval = 1 }
         else if !feeds.isEmpty { interval = 5 }
         else if needsWeather && library.weatherLocation != nil { interval = 30 }
         else if visibleFaces.contains(.solar) && library.weatherLocation != nil { interval = 60 }
@@ -346,6 +360,12 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             if style.face == .solar, bundleID == nil, let location = library.weatherLocation {
                 return renderSolar(style, at: date, location: location)
+            }
+            if style.face == .music, bundleID == nil {
+                if let musicPixels { return musicPixels }
+                let pixels = TileRenderer.render(style, music: musicTile)
+                musicPixels = pixels
+                return pixels
             }
             if style.face == .calendar, bundleID == nil {
                 let tile = calendar ?? .permission
@@ -622,6 +642,38 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    private func updateMusicVisibility(_ visible: Bool) {
+        if visible != musicVisible {
+            musicVisible = visible
+            nextMusicRead = .distantPast
+            if !visible {
+                musicTile = MusicTile()
+                musicPixels = nil
+            }
+        }
+        refreshMusic()
+    }
+
+    private func refreshMusic() {
+        let toggle = pendingMusicPresses > 0
+        guard !musicRequestInFlight, toggle || (musicVisible && Date.now >= nextMusicRead) else { return }
+        if toggle { pendingMusicPresses -= 1 }
+        musicRequestInFlight = true
+        let previous = musicTile
+        nextMusicRead = Date.now.addingTimeInterval(0.9)
+        Task {
+            let current = await MusicTile.read(previous: previous, toggle: toggle)
+            musicRequestInFlight = false
+            if current.state == .permission { nextMusicRead = Date.now.addingTimeInterval(5) }
+            if musicVisible, current != musicTile {
+                musicTile = current
+                musicPixels = nil
+                updateDisplay(advanceRevision: false)
+            }
+            refreshMusic()
+        }
+    }
+
     private func receive(_ event: DriverEvent) {
         switch event {
         case .status(let value, let isConnected):
@@ -630,6 +682,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if isConnected { updateDisplay(advanceRevision: false) }
             else {
                 clearCalendar()
+                updateMusicVisibility(false)
                 updateDisplayTimer(interval: 0)
                 updateDateTimer(next: nil)
                 updateLiveValues(for: [], at: .now)
@@ -695,6 +748,9 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 notice = ""
                 refreshStatus()
             }
+        case .musicPlayPause:
+            pendingMusicPresses += 1
+            refreshMusic()
         case .nextSet:
             if let index = library.sets.firstIndex(where: { $0.id == activeID }) {
                 activateSet(library.sets[(index + 1) % library.sets.count].id)
@@ -1426,7 +1482,7 @@ final class DeckApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             $0.tiles[key, default: TileStyle()].packTile = reference
             $0.tiles[key, default: TileStyle()].iconApplication = nil
             if let preset {
-                $0.actions[key] = DeckAction(kind: .shortcut, shortcut: preset.shortcut)
+                $0.actions[key] = preset.action
             }
         }
     }

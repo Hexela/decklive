@@ -10,6 +10,7 @@
     {"id": "next-event", "name": "Next calendar event", "kind": "calendar", "symbol": "calendar.badge.clock", "color": "purple"},
     {"id": "date", "name": "Date", "kind": "date", "symbol": "calendar", "color": "red"},
     {"id": "sunrise-sunset", "name": "Sunrise & sunset", "kind": "solar", "symbol": "sun.horizon", "color": "amber"},
+    {"id": "music", "name": "Now Playing", "kind": "music", "symbol": "music.note", "color": "red"},
     {"id": "logic-play", "name": "Play", "kind": "label", "symbol": "play.fill", "color": "green"}
   ]
 }

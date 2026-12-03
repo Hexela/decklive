@@ -47,9 +47,9 @@ struct Shortcut: Codable {
 
 enum ActionKind: Int, Codable, CaseIterable {
     case none, shortcut, openApp, openURL, switchSet, nextSet
-    case volumeDown = 6, volumeUp = 7, toggleMute = 8
+    case volumeDown = 6, volumeUp = 7, toggleMute = 8, musicPlayPause = 9
     static let names = ["None", "Keyboard shortcut", "Open application", "Open URL", "Switch to set", "Next set",
-                        "Decrease System Volume", "Increase System Volume", "Toggle System Mute"]
+                        "Decrease System Volume", "Increase System Volume", "Toggle System Mute", "Apple Music Play/Pause"]
 }
 
 struct DeckAction: Codable {
@@ -141,12 +141,12 @@ struct ProfileLibrary: Codable {
 
 @MainActor
 enum TileRenderer {
-    static func render(_ style: TileStyle, appIcon: NSImage? = nil, weather: WeatherTile? = nil, moon: MoonPhase? = nil, liveText: String? = nil, solar: SolarTile? = nil, calendar: CalendarTile? = nil, at date: Date = .now) -> [UInt8] {
+    static func render(_ style: TileStyle, appIcon: NSImage? = nil, weather: WeatherTile? = nil, moon: MoonPhase? = nil, liveText: String? = nil, solar: SolarTile? = nil, calendar: CalendarTile? = nil, music: MusicTile? = nil, at date: Date = .now) -> [UInt8] {
         let size = 90
         let blank = [UInt8](repeating: 0, count: size * size * 2)
         let label = String(style.label.prefix(40))
         let symbol = style.symbol.isEmpty ? nil : NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil)
-        guard calendar != nil || style.face == .solar || style.face == .date || liveText != nil || moon != nil || weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
+        guard music != nil || calendar != nil || style.face == .solar || style.face == .date || liveText != nil || moon != nil || weather != nil || appIcon != nil || style.face == .clock || !label.isEmpty || symbol != nil else { return blank }
         guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
               let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return blank }
@@ -155,7 +155,9 @@ enum TileRenderer {
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSColor.black.setFill()
         NSRect(x: 0, y: 0, width: size, height: size).fill()
-        if let calendar {
+        if let music {
+            drawMusic(music)
+        } else if let calendar {
             drawCalendar(calendar)
         } else if let moon {
             drawMoon(moon)
@@ -217,6 +219,46 @@ enum TileRenderer {
             result[2 * i + 1] = UInt8(pixel >> 8)
         }
         return result
+    }
+
+    private static func drawMusic(_ tile: MusicTile) {
+        let bounds = NSRect(x: 0, y: 0, width: 90, height: 90)
+        if let data = tile.artwork, let image = NSImage(data: data),
+           image.size.width > 0, image.size.height > 0 {
+            let scale = max(bounds.width / image.size.width, bounds.height / image.size.height)
+            let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+            image.draw(in: NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                                  width: size.width, height: size.height))
+        } else {
+            DeckColor.color(DeckColor.red.rawValue).setFill()
+            bounds.fill()
+            if tile.state == .permission || tile.state == .unavailable {
+                let message = tile.state == .permission ? "Allow Music access" : "Music unavailable"
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = .center
+                (message as NSString).draw(in: NSRect(x: 5, y: 23, width: 80, height: 42),
+                                          withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                                                           .foregroundColor: NSColor.white, .paragraphStyle: paragraph])
+                return
+            }
+            if tile.state != .paused {
+                drawMusicSymbol("music.note")
+            }
+        }
+        if tile.state == .paused {
+            NSColor.black.withAlphaComponent(0.65).setFill()
+            NSBezierPath(ovalIn: NSRect(x: 22, y: 22, width: 46, height: 46)).fill()
+            drawMusicSymbol("pause.fill")
+        }
+    }
+
+    private static func drawMusicSymbol(_ name: String) {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 27, weight: .semibold)
+            .applying(.init(paletteColors: [.white]))
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration) else { return }
+        symbol.draw(in: NSRect(x: (90 - symbol.size.width) / 2, y: (90 - symbol.size.height) / 2,
+                               width: symbol.size.width, height: symbol.size.height))
     }
 
     private static func drawCalendar(_ tile: CalendarTile) {
